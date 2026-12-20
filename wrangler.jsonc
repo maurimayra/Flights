@@ -1,0 +1,19 @@
+{
+  "$schema": "./node_modules/wrangler/config-schema.json",
+  "name": "lennot",
+  "main": "worker.py",
+  "compatibility_date": "2026-12-15",
+  "compatibility_flags": ["python_workers", "disable_python_external_sdk"],
+  "triggers": {
+    // Ajastettu ajo joka paiva klo 06:00 UTC.
+    "crons": ["0 6 * * *"]
+  },
+  "d1_databases": [
+    {
+      "binding": "DB",
+      "database_name": "lennot",
+      "database_id": "00000000-0000-0000-0000-000000000000",
+      "migrations_dir": "migrations"
+    }
+  ]
+}
