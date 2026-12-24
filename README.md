@@ -112,6 +112,11 @@ kentät kuin komentorivin JSON, mukaan lukien `lennot` ja `varauslinkki`). Jos G
 haku epäonnistuu, worker kokeilee Kiwi-varahakua ennen virheen tallentamista. Jos myös
 varahaku epäonnistuu, tallennettu `status` ja virheviesti ovat Googlen haun mukaiset.
 
+Workerin Kiwi-varahaku on testattu oikeassa Cloudflare-ympäristössä 24.12.2026
+väliaikaisella tilillä reitillä HEL–BCN 2027-02-10. Kun Googlen haku epäonnistui,
+Kiwi-varahaku palautti 30 vaihtoehtoa (halvin 83 EUR) ja luonnos tallentui D1:een
+(`status = 'draft'`, `cheapest_price = 83`, `result_count = 30`).
+
 Hakujen väliin jää tahdistus: worker odottaa 12 sekuntia ennen seuraavaa reittiä.
 Jos haku epäonnistuu, worker yrittää uudelleen ja odottaa syyn mukaan: esto 30 s,
 rate limit 60 s, rakennevirhe 5 s ja 10 s. Epäonnistunut haku tallentuu myös
@@ -173,8 +178,9 @@ curl "http://127.0.0.1:8787/cdn-cgi/handler/scheduled?cron=0+6+*+*+*"
   matkasuuntaa.
 - **Ei suodattimia tuloksille.** Lentoyhtiö-, aikaikkuna- ja vaihtoaikasuodattimia ei
   ole vielä toteutettu.
-- **Cloudflare Workers -ympäristö.** Googlen haku voi estää datakeskus-IP:t. Testaa
-  workerin haku oikeassa ympäristössä ennen tuotantoa.
+- **Cloudflare Workers -ympäristö.** Googlen haku voi estää datakeskus-IP:t.
+  Kiwi-varahaku on testattu oikeassa Cloudflare-ympäristössä, mutta Googlen haku voi
+  silti epäonnistua. Testaa worker omalla tililläsi ennen tuotantoa.
 
 ## Jatkokehitysideoita
 
