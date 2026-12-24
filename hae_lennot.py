@@ -10,13 +10,14 @@ parsinta. Ei API-avainta, ei selainta. Ei myoskaan mitaan virallista tukea: Goog
 muuttaa sivuansa tai estaa IP-osoitteen.
 
 Jos Google ei palauta hakutuloksia (esim. uusi sovelluskuori 16.12.2026 alkaen),
-haku palaa automaattisesti Kiwi.comin julkiseen GraphQL-rajapintaan. Kiwi-varahaku
-tukee talla hetkella vain economy-luokkaa.
+haku palaa automaattisesti Kiwi.comin julkiseen GraphQL-rajapintaan. Jos myos Kiwi
+epaonnistuu, haku kokeilee Ryanairin julkista farfnd-rajapintaa (vain suorat
+Ryanair-lennot, yhdensuuntainen, economy ja yksi aikuinen).
 
-Haku parametrien rakennus (rakenna_params, rakenna_kiwi_haku) ja tulosten parsinta
-(parsii, parsii_kiwi) on puhdasta Pythonia, joten samaa koodia voi kayttaa myos
-Cloudflare-workerissa (worker.py). Komentorivikaytto tarvitsee primp-paketin
-HTTP-pyyntoihin.
+Haku parametrien rakennus (rakenna_params, rakenna_kiwi_haku, rakenna_ryanair_haku)
+ja tulosten parsinta (parsii, parsii_kiwi, parsii_ryanair) on puhdasta Pythonia,
+joten samaa koodia voi kayttaa myos Cloudflare-workerissa (worker.py). Komentorivikaytto
+tarvitsee primp-paketin HTTP-pyyntoihin.
 """
 import argparse
 import base64
@@ -42,6 +43,14 @@ KIWI_OTSIKOT = {
     "Accept": "application/json",
     "Origin": "https://www.kiwi.com",
     "Referer": "https://www.kiwi.com/",
+}
+
+# Ryanairin julkinen farfnd-hintarajapinta (ei API-avainta).
+RYANAIR_URL = "https://www.ryanair.com/api/farfnd/v4/oneWayFares"
+RYANAIR_OTSIKOT = {
+    "Accept": "application/json",
+    "Origin": "https://www.ryanair.com",
+    "Referer": "https://www.ryanair.com/",
 }
 
 _KIWI_SEGMENTTI = """
@@ -607,6 +616,132 @@ def parsii_kiwi(
     return tulos
 
 
+def rakenna_ryanair_haku(
+    lahto: str,
+    kohde: str,
+    pvm: str,
+    valuutta: str = "EUR",
+) -> dict[str, str]:
+    """Rakenna Ryanairin farfnd-hinnanhaun GET-parametrit."""
+    return {
+        "departureAirportIataCode": lahto.upper(),
+        "arrivalAirportIataCode": kohde.upper(),
+        "outboundDepartureDateFrom": pvm,
+        "outboundDepartureDateTo": pvm,
+        "currency": valuutta.upper(),
+        "limit": "50",
+    }
+
+
+def parsii_ryanair(
+    vastaus,
+    valuutta: str = "EUR",
+    kieli: str = "fi",
+    yhdensuunta: bool = True,
+) -> list[dict]:
+    """Muunna Ryanairin farfnd-vastaus samaan muotoon kuin Google-tulokset."""
+    from datetime import datetime
+
+    if isinstance(vastaus, str):
+        try:
+            vastaus = json.loads(vastaus)
+        except ValueError:
+            raise RakenneVirhe("Ryanair palautti virheellisen vastauksen.") from None
+    if not isinstance(vastaus, dict):
+        raise RakenneVirhe("Ryanair palautti virheellisen vastauksen.")
+
+    tulos = []
+    for rivi in vastaus.get("fares") or []:
+        if not isinstance(rivi, dict):
+            continue
+        out = rivi.get("outbound")
+        if not isinstance(out, dict):
+            continue
+        hinta_raaka = (out.get("price") or {}).get("value")
+        try:
+            hinta = float(hinta_raaka)
+        except (TypeError, ValueError):
+            continue
+        if hinta.is_integer():
+            hinta = int(hinta)
+        lahtoaika = str(out.get("departureDate") or "")
+        saapumisaika = str(out.get("arrivalDate") or "")
+        if len(lahtoaika) < 16 or len(saapumisaika) < 16:
+            continue
+        try:
+            kesto_min = int(
+                round(
+                    (
+                        datetime.fromisoformat(saapumisaika)
+                        - datetime.fromisoformat(lahtoaika)
+                    ).total_seconds()
+                    / 60
+                )
+            )
+        except ValueError:
+            kesto_min = 0
+
+        lento_nro = str(out.get("flightNumber") or "")
+        numerot = []
+        if lento_nro:
+            numerot.append(f"{lento_nro[:2]} {lento_nro[2:]}".strip())
+
+        tulos.append(
+            {
+                "hinta": hinta,
+                "valuutta": valuutta,
+                "lennot_yht": "Ryanair",
+                "lahto": f"{lahtoaika[:10]} {lahtoaika[11:16]}",
+                "saapuminen": saapumisaika[11:16],
+                "kesto_min": kesto_min,
+                "vaihdot": 0,
+                "co2_g": None,
+                "lennot": numerot,
+                "varauslinkki": None,
+            }
+        )
+    return tulos
+
+
+def hae_ryanair(
+    lahto: str,
+    kohde: str,
+    pvm: str,
+    paluu: str | None = None,
+    valuutta: str = "EUR",
+    kieli: str = "fi",
+    max_stops: int | None = None,
+    aikuisia: int = 1,
+    luotto: str = "economy",
+) -> list[dict]:
+    """Hae hinnat Ryanairin julkisesta farfnd-rajapinnasta (kolmas varahaku).
+
+    Tukee vain suoria yhdensuuntaisia lentoja economy-luokassa yhdelle aikuiselle.
+    """
+    import primp
+
+    if luotto != "economy":
+        raise RakenneVirhe("Ryanair-varahaku tukee vain economy-luokkaa.")
+    if paluu:
+        raise RakenneVirhe("Ryanair-varahaku tukee vain yhdensuuntaisia lentoja.")
+    if aikuisia != 1:
+        raise RakenneVirhe("Ryanair-varahaku tukee vain yhtä aikuista.")
+    params = rakenna_ryanair_haku(lahto, kohde, pvm, valuutta)
+    client = primp.Client(
+        impersonate="chrome_145",
+        impersonate_os="macos",
+        referer=True,
+        timeout=30,
+    )
+    vastaus = client.get(RYANAIR_URL, params=params, headers=RYANAIR_OTSIKOT)
+    status = getattr(vastaus, "status_code", 200)
+    if status == 429:
+        raise RateLimitVirhe("Ryanair rajoitti pyyntoja (HTTP 429).")
+    if status >= 400:
+        raise HakuVirhe(f"Ryanair-varahaku epäonnistui (HTTP {status}).")
+    return parsii_ryanair(vastaus.text, valuutta, kieli, True)
+
+
 def hae_kiwi(
     lahto: str,
     kohde: str,
@@ -719,6 +854,12 @@ def hae(
             raise
         try:
             return hae_kiwi(
+                lahto, kohde, pvm, paluu, valuutta, kieli, max_stops, aikuisia, luotto
+            )
+        except Exception:
+            pass
+        try:
+            return hae_ryanair(
                 lahto, kohde, pvm, paluu, valuutta, kieli, max_stops, aikuisia, luotto
             )
         except Exception:
