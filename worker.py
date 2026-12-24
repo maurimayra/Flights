@@ -176,6 +176,17 @@ async def hae_reitti(rivi: dict) -> list[dict]:
                 f"Kiwi-varahaku palautti {len(lennot)} vaihtoehtoa"
             )
             return lennot
+        try:
+            lennot = await hae_ryanair_worker(rivi)
+        except Exception as ryanair_virhe:  # noqa: BLE001
+            print(f"Haku {nimi}: Ryanair-varahaku epäonnistui: {ryanair_virhe}")
+        else:
+            print(
+                f"Haku {nimi}: Google ja Kiwi epäonnistuivat "
+                f"({getattr(viimeisin, 'koodi', 'tuntematon')}), "
+                f"Ryanair-varahaku palautti {len(lennot)} vaihtoehtoa"
+            )
+            return lennot
 
     if viimeisin is None:
         raise RakenneVirhe("Google ei palauttanut hakutuloksia.")
@@ -208,6 +219,27 @@ async def hae_kiwi_worker(rivi: dict) -> list[dict]:
     return hae_lennot.parsii_kiwi(
         teksti, rivi["currency"], rivi["language"], not rivi["return_date"]
     )
+
+
+async def hae_ryanair_worker(rivi: dict) -> list[dict]:
+    """Hae yhden reitin hinnat Ryanairin julkisesta farfnd-rajapinnasta."""
+    if rivi["cabin"] != "economy":
+        raise RakenneVirhe("Ryanair-varahaku tukee vain economy-luokkaa.")
+    if rivi["return_date"]:
+        raise RakenneVirhe("Ryanair-varahaku tukee vain yhdensuuntaisia lentoja.")
+    if rivi["adults"] != 1:
+        raise RakenneVirhe("Ryanair-varahaku tukee vain yhtä aikuista.")
+    params = hae_lennot.rakenna_ryanair_haku(
+        rivi["origin"], rivi["destination"], rivi["depart_date"], rivi["currency"]
+    )
+    url = hae_lennot.RYANAIR_URL + "?" + urlencode(params)
+    vastaus = await fetch(url, headers=hae_lennot.RYANAIR_OTSIKOT)
+    teksti = await vastaus.text()
+    if vastaus.status == 429:
+        raise RateLimitVirhe("Ryanair rajoitti pyyntoja (HTTP 429).")
+    if vastaus.status != 200:
+        raise HakuVirhe(f"Ryanair-varahaku epäonnistui (HTTP {vastaus.status}).")
+    return hae_lennot.parsii_ryanair(teksti, rivi["currency"], rivi["language"], True)
 
 
 async def tallenna_luonnos(db, rivi: dict, lennot: list[dict]) -> None:
