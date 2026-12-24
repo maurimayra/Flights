@@ -3,7 +3,8 @@
 Ilmainen lentohintojen haku ilman API-avainta. Työkalu hakee hinnat Google Flightsin
 julkiselta hakusivulta ja tulostaa halvimmat vaihtoehdot komentoriville. Jos Google ei
 palauta hakutuloksia (esimerkiksi uuden selainversion takia), työkalu hakee hinnat
-automaattisesti Kiwi.comin julkisesta GraphQL-rajapinnasta.
+automaattisesti Kiwi.comin julkisesta GraphQL-rajapinnasta. Jos myös Kiwi epäonnistuu,
+työkalu kokeilee Ryanairin julkista farfnd-rajapintaa (vain suorat Ryanair-lennot).
 
 Mukana on myös pieni Cloudflare Worker -ajo (`worker.py`), joka hakee reittien hinnat
 ajastetusti ja tallentaa tuloksen luonnoksena D1-tietokantaan.
@@ -13,7 +14,8 @@ ajastetusti ja tallentaa tuloksen luonnoksena D1-tietokantaan.
 - Rakentaa Google Flightsin hakuparametrit (`tfs`) ja parsii tulokset sivun
   `ds:1`-datasta. Ei API-avainta, ei kirjautumista, ei selainta.
 - Jos Google palauttaa tyhjän sovelluskuoren, esto- tai rajoitussivun, hakee tulokset
-  Kiwi.comin julkisesta GraphQL-rajapinnasta samaan muotoon.
+  Kiwi.comin julkisesta GraphQL-rajapinnasta samaan muotoon. Jos myös Kiwi epäonnistuu,
+  hakee tulokset Ryanairin julkisesta farfnd-rajapinnasta samaan muotoon.
 - Näyttää hinnan, lähtöajan, keston, vaihtojen määrän, lentoyhtiöt ja lentonumerot.
 - Muodostaa jokaiselle yhdensuuntaiselle vaihtoehdolle suoran varauslinkin
   Google Flightsin varaussivulle.
@@ -109,13 +111,19 @@ JSON-tulosteessa jokaisella vaihtoehdolla on nämä kentät:
 `worker.py` hakee `routes`-taulun aktiiviset reitit D1:stä, hakee niiden hinnat ja
 tallentaa tuloksen `drafts`-tauluun (`status = 'draft'`, `result_json` sisältää samat
 kentät kuin komentorivin JSON, mukaan lukien `lennot` ja `varauslinkki`). Jos Googlen
-haku epäonnistuu, worker kokeilee Kiwi-varahakua ennen virheen tallentamista. Jos myös
-varahaku epäonnistuu, tallennettu `status` ja virheviesti ovat Googlen haun mukaiset.
+haku epäonnistuu, worker kokeilee Kiwi-varahakua ja sen jälkeen Ryanair-varahakua ennen
+virheen tallentamista. Jos kaikki haut epäonnistuvat, tallennettu `status` ja virheviesti
+ovat Googlen haun mukaiset.
 
 Workerin Kiwi-varahaku on testattu oikeassa Cloudflare-ympäristössä 24.12.2026
 väliaikaisella tilillä reitillä HEL–BCN 2027-02-10. Kun Googlen haku epäonnistui,
 Kiwi-varahaku palautti 30 vaihtoehtoa (halvin 83 EUR) ja luonnos tallentui D1:een
 (`status = 'draft'`, `cheapest_price = 83`, `result_count = 30`).
+
+Ryanair-varahaku on testattu 24.12.2026 reiteillä DUB–BCN 2027-02-03 (1 vaihtoehto,
+halvin 14,99 EUR, lento FR 6395) ja HEL–STN 2027-02-10 (1 vaihtoehto, halvin 22,52 EUR,
+lento FR 9144). Reitillä HEL–BCN Ryanair ei tarjoa suoraa lentoa, joten haku palauttaa
+0 vaihtoehtoa.
 
 Hakujen väliin jää tahdistus: worker odottaa 12 sekuntia ennen seuraavaa reittiä.
 Jos haku epäonnistuu, worker yrittää uudelleen ja odottaa syyn mukaan: esto 30 s,
@@ -170,6 +178,10 @@ curl "http://127.0.0.1:8787/cdn-cgi/handler/scheduled?cron=0+6+*+*+*"
 - **Kiwi-varahaku.** Varahaku käyttää julkista GraphQL-rajapintaa ilman API-avainta,
   joten Kiwi voi muuttaa tai rajoittaa sitä. Varahaku palauttaa enintään 30 halvinta
   vaihtoehtoa ja tukee vain economy-luokkaa.
+- **Ryanair-varahaku.** Kolmas varahaku käyttää Ryanairin julkista `farfnd`-rajapintaa
+  ilman API-avainta. Se palauttaa vain suorat Ryanair-lennot, vain yhdensuuntaiset
+  lennot, vain economy-luokan ja vain yhden aikuisen. `co2_g` ja `varauslinkki` ovat
+  `null`. Muilla reiteillä haku palauttaa 0 vaihtoehtoa.
 - **Nopeat peräkkäiset haut.** Google rajoittaa pyyntöjä. Komentorivi yrittää kolme
   kertaa ja odottaa välissä 5 ja 10 sekuntia. Worker odottaa 12 sekuntia reittien
   välissä ja pidempään eston (30 s) tai rate limitin (60 s) jälkeen.
