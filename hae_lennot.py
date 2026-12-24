@@ -30,6 +30,40 @@ CONSENT_COOKIES = {
     ),
 }
 
+class HakuVirhe(RuntimeError):
+    """Haku epaonnistui. Alaluokat kertovat syyn."""
+
+    koodi = "tuntematon"
+
+
+class EstoVirhe(HakuVirhe):
+    """Google esti pyynnon (esto-, captcha- tai consent-sivu, HTTP 403)."""
+
+    koodi = "esto"
+
+
+class RateLimitVirhe(HakuVirhe):
+    """Google rajoitti pyyntoja (HTTP 429 tai liian monta hakua)."""
+
+    koodi = "rate_limit"
+
+
+class RakenneVirhe(HakuVirhe):
+    """Google palautti sivun, jonka rakennetta ei tunnisteta (tai ei tuloksia)."""
+
+    koodi = "rakenne"
+
+
+# Merkit, joista esto- tai consent-sivun tunnistaa.
+_ESTON_MERKIT = (
+    "unusual traffic",
+    "systems have detected",
+    "captcha",
+    "/sorry/index",
+    "consent.google",
+    "before you continue to google",
+)
+
 SEAT_KOODIT = {
     "economy": 1,
     "premium-economy": 2,
@@ -182,6 +216,19 @@ def _pvm_muoto(pvm) -> str | None:
     return f"{pvm[0]:04d}-{pvm[1]:02d}-{pvm[2]:02d}"
 
 
+def _syy_tyhjasta(html: str) -> HakuVirhe:
+    """Paattele, miksi vastauksessa ei ole hakutuloksia (esto, rate limit tai rakenne)."""
+    ala = html.lower()
+    if any(m in ala for m in _ESTON_MERKIT):
+        return EstoVirhe("Google palautti esto- tai consent-sivun.")
+    if "too many requests" in ala or "quota exceeded" in ala:
+        return RateLimitVirhe("Google rajoitti pyyntoja.")
+    return RakenneVirhe(
+        "Google palautti sivun ilman hakutuloksia. Uusi selainversio voi ladata "
+        "tulokset vasta selaimessa, tai sivun rakenne muuttui."
+    )
+
+
 def parsii(
     html: str,
     valuutta: str = "EUR",
@@ -193,16 +240,16 @@ def parsii(
     Lisää jokaiseen vaihtoehtoon:
       - lennot: lentonumerot, esim. ["BT 123", "BT 456"]
       - varauslinkki: suora linkki varaussivulle (vain yhdensuuntaiselle haulle)
+
+    Nostaa tyypitetyn virheen: EstoVirhe, RateLimitVirhe tai RakenneVirhe.
     """
     osuma = _SCRIPT_HAKU.search(html)
     if osuma is None:
-        raise RuntimeError(
-            "Vastauksesta ei löytynyt ds:1-dataa (consent-sivu, esto tai sivun rakenne muuttui)."
-        )
+        raise _syy_tyhjasta(html)
 
     body = osuma.group(1)
     if "errorHasStatus: true" in body:
-        raise RuntimeError("Google palautti virhetilan (errorHasStatus: true).")
+        raise RakenneVirhe("Google palautti virhetilan (errorHasStatus: true).")
 
     data_osuma = _DATA_HAKU.search(body)
     if data_osuma is not None:
@@ -210,13 +257,13 @@ def parsii(
     else:
         data = body.split("data:", 1)[1].rsplit(",", 1)[0]
 
-    payload = json.loads(data)
     try:
+        payload = json.loads(data)
         rivit = payload[3][0]
-    except (IndexError, TypeError):
-        raise RuntimeError(
+    except (IndexError, TypeError, KeyError, ValueError):
+        raise RakenneVirhe(
             "Google palautti sivun ilman hakutuloksia. Uusi selainversio voi ladata "
-            "tulokset vasta selaimessa, tai pyynto estettiin."
+            "tulokset vasta selaimessa, tai sivun rakenne muuttui."
         ) from None
     if rivit is None:
         return []
@@ -314,6 +361,7 @@ def _hae_html_sync(params: dict[str, str]) -> str:
     import primp
 
     # Google estää nopeat peräkkäiset haut: yritä muutama kerta tuoreella istunnolla.
+    viimeisin: HakuVirhe | None = None
     for yritys in range(3):
         client = primp.Client(
             impersonate="chrome_145",
@@ -327,16 +375,19 @@ def _hae_html_sync(params: dict[str, str]) -> str:
             params=params,
             cookies=CONSENT_COOKIES,
         )
-        vastaus.raise_for_status()
-        if _on_hakutulos(vastaus.text):
+        status = getattr(vastaus, "status_code", 200)
+        if status == 429:
+            viimeisin = RateLimitVirhe("Google rajoitti pyyntoja (HTTP 429). Odota hetki.")
+        elif status >= 400:
+            viimeisin = EstoVirhe(f"Google esti pyynnon (HTTP {status}).")
+        elif _on_hakutulos(vastaus.text):
             return vastaus.text
-        time.sleep(5 * (yritys + 1))
+        else:
+            viimeisin = _syy_tyhjasta(vastaus.text)
+        if yritys < 2:
+            time.sleep(5 * (yritys + 1))
 
-    raise RuntimeError(
-        "Google ei palauttanut hakutuloksia. Syy on yleensä: (1) reitille ei ole lentoja "
-        "kyseisenä päivänä, (2) consent-sivu, (3) IP-esto tai (4) Googlen sivun rakenne "
-        "muuttui. Tarkista myös Google Flights selaimessa."
-    )
+    raise viimeisin or RakenneVirhe("Google ei palauttanut hakutuloksia.")
 
 
 def hae(
