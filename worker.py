@@ -15,9 +15,16 @@ from urllib.parse import urlencode
 from workers import WorkerEntrypoint, fetch
 
 import hae_lennot
+from hae_lennot import EstoVirhe, HakuVirhe, RakenneVirhe, RateLimitVirhe
 
 GOOGLE_FLIGHTS = "https://www.google.com/travel/flights"
 YRITYKSET = 3
+
+# Tahdistus: tauko perakkainsten reittihaojen valiin (sekunteina).
+TAHDISTUS_SEK = 12
+# Pidemmat tauot uusintayritysten valiin, jos Google estaa tai rajoittaa.
+TAUKO_ESTO_SEK = 30
+TAUKO_RATE_LIMIT_SEK = 60
 
 # Google nayttaa consent-sivun ilman evasteita; samat kuin hae_lennot.py:ssa.
 COOKIE_OTSIKKO = "; ".join(f"{k}={v}" for k, v in hae_lennot.CONSENT_COOKIES.items())
@@ -35,10 +42,10 @@ REITTI_SQL = (
     "SELECT id, origin, destination, depart_date, return_date, currency, language, "
     "max_stops, adults, cabin FROM routes WHERE active = 1 ORDER BY id"
 )
-LUONNOS_SQL = (
+TALLENNA_SQL = (
     "INSERT INTO drafts (route_id, status, origin, destination, depart_date, return_date, "
     "currency, cheapest_price, result_count, result_json) "
-    "VALUES (?, 'draft', ?, ?, ?, NULLIF(?, ''), ?, NULLIF(?, ''), ?, ?)"
+    "VALUES (?, ?, ?, ?, ?, NULLIF(?, ''), ?, NULLIF(?, ''), ?, ?)"
 )
 REITTI_KENTAT = (
     "id",
@@ -92,8 +99,21 @@ def _rivit(tulos) -> list[dict]:
     return sanat
 
 
+def _tauko(virhe: Exception, yritys: int) -> int:
+    """Kuinka kauan odotetaan ennen seuraavaa yritysta (sekunteina)."""
+    if isinstance(virhe, RateLimitVirhe):
+        return TAUKO_RATE_LIMIT_SEK
+    if isinstance(virhe, EstoVirhe):
+        return TAUKO_ESTO_SEK
+    return 5 * (yritys + 1)
+
+
 async def hae_reitti(rivi: dict) -> list[dict]:
-    """Hae yhden reitin hinnat Google Flightsista (async-fetch workerissa)."""
+    """Hae yhden reitin hinnat Google Flightsista (async-fetch workerissa).
+
+    Nostaa tyypitetyn virheen: RateLimitVirhe, EstoVirhe, RakenneVirhe tai
+    tuntematon poikkeus verkkoyhteydesta.
+    """
     params = hae_lennot.rakenna_params(
         lahto=rivi["origin"],
         kohde=rivi["destination"],
@@ -106,26 +126,45 @@ async def hae_reitti(rivi: dict) -> list[dict]:
         luotto=rivi["cabin"],
     )
     url = GOOGLE_FLIGHTS + "?" + urlencode(params)
+    nimi = f"{rivi['origin']}-{rivi['destination']}"
 
+    viimeisin: Exception | None = None
     for yritys in range(YRITYKSET):
-        vastaus = await fetch(url, headers=HAKU_OTSIKOT)
-        html = await vastaus.text()
-        if vastaus.status == 200:
-            try:
-                return hae_lennot.parsii(
-                    html,
-                    rivi["currency"],
-                    rivi["language"],
-                    not rivi["return_date"],
+        try:
+            vastaus = await fetch(url, headers=HAKU_OTSIKOT)
+            html = await vastaus.text()
+        except Exception as e:  # noqa: BLE001
+            viimeisin = e
+            print(f"Haku {nimi}: verkkoyhteysvirhe: {e}")
+        else:
+            if vastaus.status == 429:
+                viimeisin = RateLimitVirhe("Google rajoitti pyyntoja (HTTP 429).")
+            elif vastaus.status == 403:
+                viimeisin = EstoVirhe("Google esti pyynnon (HTTP 403).")
+            elif vastaus.status != 200:
+                viimeisin = RakenneVirhe(
+                    f"Google palautti odottamattoman vastauksen (HTTP {vastaus.status})."
                 )
-            except RuntimeError as e:
-                print(f"Haku {rivi['origin']}-{rivi['destination']} epaonnistui: {e}")
+            else:
+                try:
+                    return hae_lennot.parsii(
+                        html,
+                        rivi["currency"],
+                        rivi["language"],
+                        not rivi["return_date"],
+                    )
+                except HakuVirhe as e:
+                    viimeisin = e
+            print(
+                f"Haku {nimi} yritys {yritys + 1}/{YRITYKSET} epaonnistui "
+                f"({getattr(viimeisin, 'koodi', 'tuntematon')}): {viimeisin}"
+            )
         if yritys < YRITYKSET - 1:
-            await asyncio.sleep(5 * (yritys + 1))
+            await asyncio.sleep(_tauko(viimeisin, yritys))
 
-    raise RuntimeError(
-        "Google ei palauttanut hakutuloksia (consent-sivu, esto tai sivun rakenne muuttui)."
-    )
+    if viimeisin is None:
+        raise RakenneVirhe("Google ei palauttanut hakutuloksia.")
+    raise viimeisin
 
 
 async def tallenna_luonnos(db, rivi: dict, lennot: list[dict]) -> None:
@@ -133,6 +172,7 @@ async def tallenna_luonnos(db, rivi: dict, lennot: list[dict]) -> None:
     halvin = min((x["hinta"] for x in lennot), default=None)
     arvot = (
         rivi["id"],
+        "draft",
         rivi["origin"],
         rivi["destination"],
         rivi["depart_date"],
@@ -142,7 +182,25 @@ async def tallenna_luonnos(db, rivi: dict, lennot: list[dict]) -> None:
         len(lennot),
         json.dumps(lennot, ensure_ascii=False),
     )
-    await db.prepare(LUONNOS_SQL).bind(*arvot).run()
+    await db.prepare(TALLENNA_SQL).bind(*arvot).run()
+
+
+async def tallenna_virhe(db, rivi: dict, virhe: Exception) -> None:
+    """Tallenna epaonnistunut haku D1:een: status on virheen koodi."""
+    koodi = getattr(virhe, "koodi", "tuntematon")
+    arvot = (
+        rivi["id"],
+        koodi,
+        rivi["origin"],
+        rivi["destination"],
+        rivi["depart_date"],
+        rivi["return_date"] or "",
+        rivi["currency"],
+        "",
+        0,
+        json.dumps({"virhe": koodi, "viesti": str(virhe)}, ensure_ascii=False),
+    )
+    await db.prepare(TALLENNA_SQL).bind(*arvot).run()
 
 
 class Default(WorkerEntrypoint):
@@ -153,12 +211,27 @@ class Default(WorkerEntrypoint):
         reitit = _rivit(tulos)
         print(f"Cron {getattr(controller, 'cron', '?')}: {len(reitit)} aktiivista reittia")
 
-        for rivi in reitit:
+        for indeksi, rivi in enumerate(reitit):
+            if indeksi > 0:
+                await asyncio.sleep(TAHDISTUS_SEK)
             nimi = f"{rivi['origin']}-{rivi['destination']} {rivi['depart_date']}"
             try:
                 lennot = await hae_reitti(rivi)
+            except RateLimitVirhe as e:
+                print(f"Reitti {nimi}: RATE LIMIT (Google rajoitti pyyntoja): {e}")
+                await tallenna_virhe(db, rivi, e)
+                continue
+            except EstoVirhe as e:
+                print(f"Reitti {nimi}: ESTO (Google esti pyynnon): {e}")
+                await tallenna_virhe(db, rivi, e)
+                continue
+            except RakenneVirhe as e:
+                print(f"Reitti {nimi}: RAKENNE (sivun rakenne muuttui tai ei tuloksia): {e}")
+                await tallenna_virhe(db, rivi, e)
+                continue
             except Exception as e:  # noqa: BLE001
-                print(f"Reitti {nimi} epaonnistui: {e}\n{traceback.format_exc()}")
+                print(f"Reitti {nimi}: tuntematon virhe: {e}\n{traceback.format_exc()}")
+                await tallenna_virhe(db, rivi, e)
                 continue
 
             await tallenna_luonnos(db, rivi, lennot)
