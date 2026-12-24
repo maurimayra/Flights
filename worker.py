@@ -159,12 +159,55 @@ async def hae_reitti(rivi: dict) -> list[dict]:
                 f"Haku {nimi} yritys {yritys + 1}/{YRITYKSET} epaonnistui "
                 f"({getattr(viimeisin, 'koodi', 'tuntematon')}): {viimeisin}"
             )
+            if isinstance(viimeisin, RakenneVirhe):
+                break
         if yritys < YRITYKSET - 1:
             await asyncio.sleep(_tauko(viimeisin, yritys))
+
+    if viimeisin is not None:
+        try:
+            lennot = await hae_kiwi_worker(rivi)
+        except Exception as kiwi_virhe:  # noqa: BLE001
+            print(f"Haku {nimi}: Kiwi-varahaku epäonnistui: {kiwi_virhe}")
+        else:
+            print(
+                f"Haku {nimi}: Google epäonnistui "
+                f"({getattr(viimeisin, 'koodi', 'tuntematon')}), "
+                f"Kiwi-varahaku palautti {len(lennot)} vaihtoehtoa"
+            )
+            return lennot
 
     if viimeisin is None:
         raise RakenneVirhe("Google ei palauttanut hakutuloksia.")
     raise viimeisin
+
+
+async def hae_kiwi_worker(rivi: dict) -> list[dict]:
+    """Hae yhden reitin hinnat Kiwi.comin julkisesta GraphQL-rajapinnasta."""
+    if rivi["cabin"] != "economy":
+        raise RakenneVirhe("Kiwi-varahaku tukee vain economy-luokkaa.")
+    haku = hae_lennot.rakenna_kiwi_haku(
+        lahto=rivi["origin"],
+        kohde=rivi["destination"],
+        pvm=rivi["depart_date"],
+        paluu=rivi["return_date"],
+        valuutta=rivi["currency"],
+        max_stops=rivi["max_stops"],
+        aikuisia=rivi["adults"],
+    )
+    url = f"{hae_lennot.KIWI_URL}?featureName={haku['feature']}"
+    vastaus = await fetch(
+        url,
+        method="POST",
+        headers=hae_lennot.KIWI_OTSIKOT,
+        body=json.dumps({"query": haku["query"], "variables": haku["variables"]}),
+    )
+    teksti = await vastaus.text()
+    if vastaus.status != 200:
+        raise HakuVirhe(f"Kiwi-varahaku epäonnistui (HTTP {vastaus.status}).")
+    return hae_lennot.parsii_kiwi(
+        teksti, rivi["currency"], rivi["language"], not rivi["return_date"]
+    )
 
 
 async def tallenna_luonnos(db, rivi: dict, lennot: list[dict]) -> None:
