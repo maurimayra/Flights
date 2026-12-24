@@ -1,7 +1,9 @@
 # Lentohaut
 
 Ilmainen lentohintojen haku ilman API-avainta. Työkalu hakee hinnat Google Flightsin
-julkiselta hakusivulta ja tulostaa halvimmat vaihtoehdot komentoriville.
+julkiselta hakusivulta ja tulostaa halvimmat vaihtoehdot komentoriville. Jos Google ei
+palauta hakutuloksia (esimerkiksi uuden selainversion takia), työkalu hakee hinnat
+automaattisesti Kiwi.comin julkisesta GraphQL-rajapinnasta.
 
 Mukana on myös pieni Cloudflare Worker -ajo (`worker.py`), joka hakee reittien hinnat
 ajastetusti ja tallentaa tuloksen luonnoksena D1-tietokantaan.
@@ -10,6 +12,8 @@ ajastetusti ja tallentaa tuloksen luonnoksena D1-tietokantaan.
 
 - Rakentaa Google Flightsin hakuparametrit (`tfs`) ja parsii tulokset sivun
   `ds:1`-datasta. Ei API-avainta, ei kirjautumista, ei selainta.
+- Jos Google palauttaa tyhjän sovelluskuoren, esto- tai rajoitussivun, hakee tulokset
+  Kiwi.comin julkisesta GraphQL-rajapinnasta samaan muotoon.
 - Näyttää hinnan, lähtöajan, keston, vaihtojen määrän, lentoyhtiöt ja lentonumerot.
 - Muodostaa jokaiselle yhdensuuntaiselle vaihtoehdolle suoran varauslinkin
   Google Flightsin varaussivulle.
@@ -98,12 +102,15 @@ JSON-tulosteessa jokaisella vaihtoehdolla on nämä kentät:
 - `lennot` sisältää jokaisen lennon numeron muodossa `yhtiö numero`.
 - `varauslinkki` on suora linkki varaussivulle. Se muodostetaan vain yhdensuuntaisille
   hauille, koska menopaluun paluulentoja ei ole hakutuloksessa.
+- `co2_g` voi olla `null`, kun tulos tulee Kiwi-varahausta (Kiwi ei anna CO2-tietoa).
 
 ## Cloudflare Worker ja D1 (valinnainen)
 
 `worker.py` hakee `routes`-taulun aktiiviset reitit D1:stä, hakee niiden hinnat ja
 tallentaa tuloksen `drafts`-tauluun (`status = 'draft'`, `result_json` sisältää samat
-kentät kuin komentorivin JSON, mukaan lukien `lennot` ja `varauslinkki`).
+kentät kuin komentorivin JSON, mukaan lukien `lennot` ja `varauslinkki`). Jos Googlen
+haku epäonnistuu, worker kokeilee Kiwi-varahakua ennen virheen tallentamista. Jos myös
+varahaku epäonnistuu, tallennettu `status` ja virheviesti ovat Googlen haun mukaiset.
 
 Hakujen väliin jää tahdistus: worker odottaa 12 sekuntia ennen seuraavaa reittiä.
 Jos haku epäonnistuu, worker yrittää uudelleen ja odottaa syyn mukaan: esto 30 s,
@@ -147,11 +154,17 @@ curl "http://127.0.0.1:8787/cdn-cgi/handler/scheduled?cron=0+6+*+*+*"
   virallinen API. Google voi muuttaa sivua milloin tahansa. **16.12.2026 alkaen**
   Google Flightsin uusi selainversio palauttaa pelkän sovelluskuoren, joka lataa
   hakutulokset vasta selaimessa, joten pelkkä HTTP-haku voi palauttaa virheen
-  "Google palautti sivun ilman hakutuloksia". Sama ongelma on avoinna myös
-  `fli`-projektissa (issue #291). Tarkista tilanne selaimessa ja yritä myöhemmin
-  uudelleen.
-- **Käyttöehdot.** Googlen sivujen automaattinen skreidaus on Googlen käyttöehtojen
-  vastaista. Käytä työkalua henkilökohtaisesti ja harvakseltaan, älä suurtehoisesti.
+  "Google palautti sivun ilman hakutuloksia". Siksi työkalu kokeilee automaattisesti
+  Kiwi.comin julkista GraphQL-rajapintaa, jos Google ei palauta tuloksia. Varahaku
+  palauttaa samat kentät ja varauslinkin yhdensuuntaisille lennoille, mutta ei sisällä
+  CO2-tietoa (`co2_g: null`) ja tukee vain economy-luokkaa. Jos molemmat haut
+  epäonnistuvat, virhe on Googlen haun virhe.
+- **Käyttöehdot.** Googlen ja Kiwi.comin sivujen automaattinen skreidaus on niiden
+  käyttöehtojen vastaista. Käytä työkalua henkilökohtaisesti ja harvakseltaan, älä
+  suurtehoisesti.
+- **Kiwi-varahaku.** Varahaku käyttää julkista GraphQL-rajapintaa ilman API-avainta,
+  joten Kiwi voi muuttaa tai rajoittaa sitä. Varahaku palauttaa enintään 30 halvinta
+  vaihtoehtoa ja tukee vain economy-luokkaa.
 - **Nopeat peräkkäiset haut.** Google rajoittaa pyyntöjä. Komentorivi yrittää kolme
   kertaa ja odottaa välissä 5 ja 10 sekuntia. Worker odottaa 12 sekuntia reittien
   välissä ja pidempään eston (30 s) tai rate limitin (60 s) jälkeen.
@@ -167,7 +180,8 @@ curl "http://127.0.0.1:8787/cdn-cgi/handler/scheduled?cron=0+6+*+*+*"
 
 - Suodattimet: lentoyhtiöt, lähtö- ja saapumisaikaikkuna, kesto ja vaihtoaikarajat.
 - Varauslinkki myös menopaluulle (vaatii paluulennon hakemisen erikseen).
-- Varalähde tai selainpohjainen haku (esim. Playwright), jos Google estää HTTP-haun.
+- CO2-tiedot ja muut matkustusluokat myös Kiwi-varahakuun.
+- Selainpohjainen haku (esim. Playwright), jos Google ja Kiwi estävät HTTP-haun.
 
 ## Lisenssi
 
