@@ -105,6 +105,20 @@ JSON-tulosteessa jokaisella vaihtoehdolla on nämä kentät:
 tallentaa tuloksen `drafts`-tauluun (`status = 'draft'`, `result_json` sisältää samat
 kentät kuin komentorivin JSON, mukaan lukien `lennot` ja `varauslinkki`).
 
+Hakujen väliin jää tahdistus: worker odottaa 12 sekuntia ennen seuraavaa reittiä.
+Jos haku epäonnistuu, worker yrittää uudelleen ja odottaa syyn mukaan: esto 30 s,
+rate limit 60 s, rakennevirhe 5 s ja 10 s. Epäonnistunut haku tallentuu myös
+`drafts`-tauluun, jossa `status` on virheen koodi ja `result_json` sisältää
+virheen viestin:
+
+| `status` | Merkitys |
+| --- | --- |
+| `draft` | Haku onnistui, luonnos tallennettiin |
+| `esto` | Google esti pyynnön (esto-, captcha- tai consent-sivu, HTTP 403) |
+| `rate_limit` | Google rajoitti pyyntöjä (HTTP 429 tai liian monta hakua) |
+| `rakenne` | Sivun rakenne muuttui tai tuloksia ei saatu |
+| `tuntematon` | Muu virhe, esimerkiksi verkkoyhteysvirhe |
+
 ```bash
 # 1. Luo D1-tietokanta ja kopioi sen id wrangler.jsonc-tiedostoon
 npx wrangler@4 d1 create lennot
@@ -139,7 +153,8 @@ curl "http://127.0.0.1:8787/cdn-cgi/handler/scheduled?cron=0+6+*+*+*"
 - **Käyttöehdot.** Googlen sivujen automaattinen skreidaus on Googlen käyttöehtojen
   vastaista. Käytä työkalua henkilökohtaisesti ja harvakseltaan, älä suurtehoisesti.
 - **Nopeat peräkkäiset haut.** Google rajoittaa pyyntöjä. Komentorivi yrittää kolme
-  kertaa ja odottaa välissä 5 ja 10 sekuntia.
+  kertaa ja odottaa välissä 5 ja 10 sekuntia. Worker odottaa 12 sekuntia reittien
+  välissä ja pidempään eston (30 s) tai rate limitin (60 s) jälkeen.
 - **Vain yhdensuuntainen varauslinkki.** Menopaluun `varauslinkki` on `null`.
 - **Ei monivaiheisia (multi-city) hakuja.** `rakenna_params` tukee yhtä tai kahta
   matkasuuntaa.
@@ -150,8 +165,6 @@ curl "http://127.0.0.1:8787/cdn-cgi/handler/scheduled?cron=0+6+*+*+*"
 
 ## Jatkokehitysideoita
 
-- Tahdistus: 10–15 sekunnin tauko peräkkäisten hakujen väliin workerissa ja
-  päivämääräkierroksissa.
 - Suodattimet: lentoyhtiöt, lähtö- ja saapumisaikaikkuna, kesto ja vaihtoaikarajat.
 - Varauslinkki myös menopaluulle (vaatii paluulennon hakemisen erikseen).
 - Varalähde tai selainpohjainen haku (esim. Playwright), jos Google estää HTTP-haun.
