@@ -9,9 +9,14 @@ Menetelma: Google Flightsin julkinen haku (tfs-protobuf-parametri) + HTML-vastau
 parsinta. Ei API-avainta, ei selainta. Ei myoskaan mitaan virallista tukea: Google voi
 muuttaa sivuansa tai estaa IP-osoitteen.
 
-Haku parametrien rakennus (rakenna_params) ja tulosten parsinta (parsii) on puhdasta
-Pythonia, joten samaa koodia voi kayttaa myos Cloudflare-workerissa (worker.py).
-Komentorivikaytto tarvitsee primp-paketin HTTP-pyyntoihin.
+Jos Google ei palauta hakutuloksia (esim. uusi sovelluskuori 16.12.2026 alkaen),
+haku palaa automaattisesti Kiwi.comin julkiseen GraphQL-rajapintaan. Kiwi-varahaku
+tukee talla hetkella vain economy-luokkaa.
+
+Haku parametrien rakennus (rakenna_params, rakenna_kiwi_haku) ja tulosten parsinta
+(parsii, parsii_kiwi) on puhdasta Pythonia, joten samaa koodia voi kayttaa myos
+Cloudflare-workerissa (worker.py). Komentorivikaytto tarvitsee primp-paketin
+HTTP-pyyntoihin.
 """
 import argparse
 import base64
@@ -29,6 +34,72 @@ CONSENT_COOKIES = {
         "GgJlbiACGgYIgLC_pwY"
     ),
 }
+
+# Kiwi.comin julkinen GraphQL-rajapinta (ei API-avainta).
+KIWI_URL = "https://api.skypicker.com/umbrella/v2/graphql"
+KIWI_OTSIKOT = {
+    "Content-Type": "application/json",
+    "Accept": "application/json",
+    "Origin": "https://www.kiwi.com",
+    "Referer": "https://www.kiwi.com/",
+}
+
+_KIWI_SEGMENTTI = """
+  code
+  duration
+  carrier { code name }
+  source { localTime station { code name } }
+  destination { localTime station { code name } }
+"""
+
+KIWI_HAKU_YHDEN = (
+    """
+query($search: SearchOnewayInput!, $filter: ItinerariesFilterInput,
+      $options: ItinerariesOptionsInput) {
+  onewayItineraries(search: $search, filter: $filter, options: $options) {
+    __typename
+    ... on AppError { error: message }
+    ... on Itineraries {
+      itineraries {
+        __typename
+        id
+        duration
+        price { amount }
+        ... on ItineraryOneWay {
+          sector { sectorSegments { segment { %s } } }
+        }
+      }
+    }
+  }
+}
+"""
+    % _KIWI_SEGMENTTI
+)
+
+KIWI_HAKU_MENOPALUU = (
+    """
+query($search: SearchReturnInput!, $filter: ItinerariesFilterInput,
+      $options: ItinerariesOptionsInput) {
+  returnItineraries(search: $search, filter: $filter, options: $options) {
+    __typename
+    ... on AppError { error: message }
+    ... on Itineraries {
+      itineraries {
+        __typename
+        id
+        duration
+        price { amount }
+        ... on ItineraryReturn {
+          outbound { sectorSegments { segment { %s } } }
+          inbound { sectorSegments { segment { %s } } }
+        }
+      }
+    }
+  }
+}
+"""
+    % (_KIWI_SEGMENTTI, _KIWI_SEGMENTTI)
+)
 
 class HakuVirhe(RuntimeError):
     """Haku epaonnistui. Alaluokat kertovat syyn."""
@@ -348,6 +419,232 @@ def parsii(
     return tulos
 
 
+def _kiwi_segmentit(sector) -> list[dict]:
+    if not isinstance(sector, dict):
+        return []
+    return [
+        x.get("segment") or {}
+        for x in (sector.get("sectorSegments") or [])
+        if isinstance(x, dict)
+    ]
+
+
+def _kiwi_hinta(it: dict):
+    try:
+        amount = float(it["price"]["amount"])
+    except (KeyError, TypeError, ValueError):
+        return None
+    return int(amount) if amount.is_integer() else amount
+
+
+def rakenna_kiwi_haku(
+    lahto: str,
+    kohde: str,
+    pvm: str,
+    paluu: str | None = None,
+    valuutta: str = "EUR",
+    max_stops: int | None = None,
+    aikuisia: int = 1,
+) -> dict:
+    """Rakenna Kiwi.comin GraphQL-haku (query, variables, feature)."""
+    from datetime import date
+
+    maks = 2 if max_stops is None else max(0, min(int(max_stops), 4))
+    itinerary = {
+        "source": {"ids": [f"Station:{lahto.upper()}"]},
+        "destination": {"ids": [f"Station:{kohde.upper()}"]},
+        "outboundDepartureDate": {
+            "start": f"{pvm}T00:00:00",
+            "end": f"{pvm}T23:59:59",
+        },
+    }
+    if paluu:
+        nights = max(0, (date.fromisoformat(paluu) - date.fromisoformat(pvm)).days)
+        itinerary["inboundDepartureDate"] = {
+            "start": f"{paluu}T00:00:00",
+            "end": f"{paluu}T23:59:59",
+        }
+        itinerary["nightsCount"] = {"start": nights, "end": nights}
+
+    variables = {
+        "search": {
+            "itinerary": itinerary,
+            "passengers": {"adults": max(1, int(aikuisia))},
+        },
+        "filter": {"maxStopsCount": maks, "limit": 30},
+        "options": {
+            "currency": valuutta.lower(),
+            "locale": "en",
+            "partner": "skypicker",
+            "partnerMarket": "fi",
+            "sortBy": "PRICE",
+        },
+    }
+    return {
+        "query": KIWI_HAKU_MENOPALUU if paluu else KIWI_HAKU_YHDEN,
+        "variables": variables,
+        "feature": (
+            "SearchReturnItinerariesQuery" if paluu else "SearchOneWayItinerariesQuery"
+        ),
+    }
+
+
+def parsii_kiwi(
+    vastaus,
+    valuutta: str = "EUR",
+    kieli: str = "fi",
+    yhdensuunta: bool = True,
+) -> list[dict]:
+    """Muunna Kiwi.comin GraphQL-vastaus samaan muotoon kuin Google-tulokset."""
+    if isinstance(vastaus, str):
+        try:
+            vastaus = json.loads(vastaus)
+        except ValueError:
+            raise RakenneVirhe("Kiwi-varahaku palautti virheellisen vastauksen.") from None
+    if not isinstance(vastaus, dict):
+        raise RakenneVirhe("Kiwi-varahaku palautti virheellisen vastauksen.")
+
+    virheet = vastaus.get("errors")
+    if virheet:
+        eka = virheet[0]
+        viesti = eka.get("message") if isinstance(eka, dict) else eka
+        raise RakenneVirhe(f"Kiwi-varahaku palautti virheen: {viesti}")
+
+    avain = "onewayItineraries" if yhdensuunta else "returnItineraries"
+    osio = (vastaus.get("data") or {}).get(avain) or {}
+    if osio.get("__typename") != "Itineraries":
+        viesti = osio.get("error") or "tuntematon virhe"
+        raise RakenneVirhe(f"Kiwi-varahaku epäonnistui: {viesti}")
+
+    tulos = []
+    for it in osio.get("itineraries") or []:
+        if not isinstance(it, dict):
+            continue
+        hinta = _kiwi_hinta(it)
+        if hinta is None:
+            continue
+
+        if yhdensuunta:
+            osat = _kiwi_segmentit(it.get("sector"))
+            if not osat:
+                continue
+            tulo_osa = osat[-1]
+        else:
+            ulos = _kiwi_segmentit(it.get("outbound"))
+            paluu_osat = _kiwi_segmentit(it.get("inbound"))
+            if not ulos or not paluu_osat:
+                continue
+            osat = ulos + paluu_osat
+            tulo_osa = paluu_osat[-1]
+
+        alku_lähde = osat[0].get("source") or {}
+        loppu_kohde = tulo_osa.get("destination") or {}
+        alku_aika = str(alku_lähde.get("localTime") or "")
+        tulo_aika = str(loppu_kohde.get("localTime") or "")
+        if len(alku_aika) < 16 or len(tulo_aika) < 16:
+            continue
+
+        nimet: list[str] = []
+        numerot: list[str] = []
+        jalat: list[dict] = []
+        for s in osat:
+            carrier = s.get("carrier") or {}
+            yhtiö = str(carrier.get("code") or "")
+            nimi = str(carrier.get("name") or yhtiö)
+            numero = str(s.get("code") or "")
+            if nimi:
+                nimet.append(nimi)
+            if yhtiö or numero:
+                numerot.append(f"{yhtiö} {numero}".strip())
+            src = s.get("source") or {}
+            dst = s.get("destination") or {}
+            src_st = src.get("station") or {}
+            dst_st = dst.get("station") or {}
+            aika = str(src.get("localTime") or "")
+            jalat.append(
+                {
+                    "lahto": src_st.get("code") or "",
+                    "kohde": dst_st.get("code") or "",
+                    "pvm": aika[:10],
+                    "lentoyhtio": yhtiö,
+                    "lentonumero": numero,
+                }
+            )
+
+        varauslinkki = None
+        if yhdensuunta and all(
+            j["lahto"] and j["kohde"] and j["pvm"] and j["lentoyhtio"] and j["lentonumero"]
+            for j in jalat
+        ):
+            try:
+                varauslinkki = rakenna_varauslinkki(jalat, valuutta=valuutta, kieli=kieli)
+            except ValueError:
+                varauslinkki = None
+
+        try:
+            kesto_min = int(round(float(it.get("duration") or 0) / 60))
+        except (TypeError, ValueError):
+            kesto_min = 0
+        if yhdensuunta:
+            vaihdot = len(osat) - 1
+        else:
+            vaihdot = max(len(ulos) - 1, len(paluu_osat) - 1)
+
+        tulos.append(
+            {
+                "hinta": hinta,
+                "valuutta": valuutta,
+                "lennot_yht": "/".join(dict.fromkeys(nimet)),
+                "lahto": f"{alku_aika[:10]} {alku_aika[11:16]}",
+                "saapuminen": tulo_aika[11:16],
+                "kesto_min": kesto_min,
+                "vaihdot": vaihdot,
+                "co2_g": None,
+                "lennot": numerot,
+                "varauslinkki": varauslinkki,
+            }
+        )
+    return tulos
+
+
+def hae_kiwi(
+    lahto: str,
+    kohde: str,
+    pvm: str,
+    paluu: str | None = None,
+    valuutta: str = "EUR",
+    kieli: str = "fi",
+    max_stops: int | None = None,
+    aikuisia: int = 1,
+    luotto: str = "economy",
+) -> list[dict]:
+    """Hae hinnat Kiwi.comin julkisesta GraphQL-rajapinnasta (varahaku)."""
+    import primp
+
+    if luotto != "economy":
+        raise RakenneVirhe("Kiwi-varahaku tukee vain economy-luokkaa.")
+    haku = rakenna_kiwi_haku(
+        lahto, kohde, pvm, paluu, valuutta, max_stops, aikuisia
+    )
+    client = primp.Client(
+        impersonate="chrome_145",
+        impersonate_os="macos",
+        referer=True,
+        timeout=30,
+    )
+    vastaus = client.post(
+        f"{KIWI_URL}?featureName={haku['feature']}",
+        data=json.dumps({"query": haku["query"], "variables": haku["variables"]}),
+        headers=KIWI_OTSIKOT,
+    )
+    status = getattr(vastaus, "status_code", 200)
+    if status == 429:
+        raise RateLimitVirhe("Kiwi rajoitti pyyntoja (HTTP 429).")
+    if status >= 400:
+        raise HakuVirhe(f"Kiwi-varahaku epäonnistui (HTTP {status}).")
+    return parsii_kiwi(vastaus.text, valuutta, kieli, paluu is None)
+
+
 def _on_hakutulos(html: str) -> bool:
     """Onko sivun ds:1-data oikeaa hakutulosta (ei pelkkä tyhjä sovelluskuori)?"""
     osuma = _SCRIPT_HAKU.search(html)
@@ -384,6 +681,8 @@ def _hae_html_sync(params: dict[str, str]) -> str:
             return vastaus.text
         else:
             viimeisin = _syy_tyhjasta(vastaus.text)
+        if isinstance(viimeisin, RakenneVirhe):
+            break
         if yritys < 2:
             time.sleep(5 * (yritys + 1))
 
@@ -412,8 +711,18 @@ def hae(
         aikuisia=aikuisia,
         luotto=luotto,
     )
-    html = _hae_html_sync(params)
-    return parsii(html, valuutta, kieli, paluu is None)
+    try:
+        html = _hae_html_sync(params)
+        return parsii(html, valuutta, kieli, paluu is None)
+    except HakuVirhe as google_virhe:
+        if luotto != "economy":
+            raise
+        try:
+            return hae_kiwi(
+                lahto, kohde, pvm, paluu, valuutta, kieli, max_stops, aikuisia, luotto
+            )
+        except Exception:
+            raise google_virhe from None
 
 
 def main() -> int:
