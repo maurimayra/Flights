@@ -394,11 +394,38 @@ def _hae_selaimella(url: str, valitsin: str, odotusaika_ms: int = 4000) -> list[
 
     try:
         with sync_playwright() as p:
-            # --no-sandbox ja --disable-dev-shm-usage toimivat myos kontissa/CI:ssa.
-            selain = p.chromium.launch(
-                headless=True, args=["--no-sandbox", "--disable-dev-shm-usage"]
+            # Tavallinen selainprofiili: ei automaatioliitteitä, aito
+            # Chrome-kayttajatunniste ja ikkunan koko. Pelkka headless-oletus
+            # joutuu helposti captchaan.
+            asetukset = dict(
+                headless=True,
+                args=[
+                    "--no-sandbox",
+                    "--disable-dev-shm-usage",
+                    "--disable-blink-features=AutomationControlled",
+                ],
+                ignore_default_args=["--enable-automation"],
             )
-            konteksti = selain.new_context(locale="fi-FI")
+            try:
+                # Uusi headless-tila kayttaa koko Chromiumia, joten selain ei
+                # paljasta itseaan HeadlessChromeksi. Vanhempi Playwright
+                # pudottaa tahan fallbackiin.
+                selain = p.chromium.launch(channel="chromium", **asetukset)
+            except Exception:  # noqa: BLE001
+                selain = p.chromium.launch(**asetukset)
+            versio = (selain.version or "131").split(".")[0]
+            konteksti = selain.new_context(
+                locale="fi-FI",
+                user_agent=(
+                    "Mozilla/5.0 (X11; Linux x86_64) AppleWebKit/537.36 "
+                    f"(KHTML, like Gecko) Chrome/{versio}.0.0.0 Safari/537.36"
+                ),
+                viewport={"width": 1440, "height": 900},
+                timezone_id="Europe/Helsinki",
+            )
+            konteksti.add_init_script(
+                "Object.defineProperty(navigator,'webdriver',{get:()=>undefined});"
+            )
             sivu = konteksti.new_page()
             try:
                 sivu.goto(url, wait_until="domcontentloaded", timeout=60000)
