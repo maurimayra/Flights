@@ -32,6 +32,8 @@ KAYAK_KORTTI = ".Fxw9-result-item-container"
 _EI_LENTOYHTIO = {
     "ad", "details", "direct", "direct flight", "mainos", "nonstop",
     "omatoiminen vaihto", "self-transfer hack", "suora", "suora lento",
+    # Yleisnimitykset omatoimivaihtokorteissa (usea lentoyhtio).
+    "useita", "useita lentoyhtiöitä", "multiple airlines", "multiple carriers",
 }
 
 # Sivun valikkotekstien alut, joita ei pida tulkita lentoyhtioksi.
@@ -41,9 +43,11 @@ _EI_ALKU = re.compile(
     re.IGNORECASE,
 )
 
-# Hintaluokkien nimet (esim. "Economy Superlight + Basic") eivat ole lentoyhtioita.
+# Hintaluokkien nimet (esim. "Economy Superlight + Basic" tai "Standard")
+# eivat ole lentoyhtioita.
 _FAARALUOKKA = re.compile(
-    r"^(?:economy|basic|premium|business|first|comfort|flex|light|superlight|plus)"
+    r"^(?:economy|basic|premium|business|first|comfort|flex|light|superlight|plus|"
+    r"standard)"
     r"(?:[\s+\-–]|$)",
     re.IGNORECASE,
 )
