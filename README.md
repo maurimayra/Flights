@@ -5,6 +5,9 @@ julkiselta hakusivulta ja tulostaa halvimmat vaihtoehdot komentoriville. Jos Goo
 palauta hakutuloksia (esimerkiksi uuden selainversion takia), työkalu hakee hinnat
 automaattisesti Kiwi.comin julkisesta GraphQL-rajapinnasta. Jos myös Kiwi epäonnistuu,
 työkalu kokeilee Ryanairin julkista farfnd-rajapintaa (vain suorat Ryanair-lennot).
+Komentorivillä on lisäksi valinnainen Playwright-varahaku (Skyscanner, Momondo ja
+KAYAK). Se on erillisessä `selain_haku.py`-tiedostossa, ja Cloudflare Worker ei
+tarvitse sitä.
 
 Mukana on myös pieni Cloudflare Worker -ajo (`worker.py`), joka hakee reittien hinnat
 ajastetusti ja tallentaa tuloksen luonnoksena D1-tietokantaan.
@@ -15,7 +18,9 @@ ajastetusti ja tallentaa tuloksen luonnoksena D1-tietokantaan.
   `ds:1`-datasta. Ei API-avainta, ei kirjautumista, ei selainta.
 - Jos Google palauttaa tyhjän sovelluskuoren, esto- tai rajoitussivun, hakee tulokset
   Kiwi.comin julkisesta GraphQL-rajapinnasta samaan muotoon. Jos myös Kiwi epäonnistuu,
-  hakee tulokset Ryanairin julkisesta farfnd-rajapinnasta samaan muotoon.
+  hakee tulokset Ryanairin julkisesta farfnd-rajapinnasta samaan muotoon. Jos Google,
+  Kiwi ja Ryanair eivät palauta tuloksia, komentorivi kokeilee valinnaista
+  Playwright-varahakua: Skyscanner, Momondo ja KAYAK.
 - Näyttää hinnan, lähtöajan, keston, vaihtojen määrän, lentoyhtiöt ja lentonumerot.
 - Muodostaa jokaiselle yhdensuuntaiselle vaihtoehdolle suoran varauslinkin
   Google Flightsin varaussivulle.
@@ -32,6 +37,15 @@ python3 -m venv .venv
 source .venv/bin/activate        # Windowsissa: .venv\Scripts\activate
 pip install -r requirements.txt
 ```
+
+Valinnainen Playwright-varahaku komentoriville (ei tarvita Cloudflare Workerissa):
+
+```bash
+pip install -r requirements-selain.txt
+playwright install chromium
+```
+
+Ilman Playwright-asennusta työkalu toimii ennallaan eikä yritä selainvarahakua.
 
 ## Käyttö
 
@@ -53,6 +67,7 @@ python hae_lennot.py HEL BCN 2027-02-10
 | `--adults N` | ei | Aikuisten määrä, oletus `1` |
 | `--cabin` | ei | `economy`, `premium-economy`, `business` tai `first` |
 | `--json` | ei | Tulostaa tulokset JSON-muodossa |
+| `--no-playwright` | ei | Ohittaa valinnaisen selainvarahaun (Skyscanner, Momondo, KAYAK) |
 
 ### Esimerkkejä
 
@@ -113,7 +128,8 @@ tallentaa tuloksen `drafts`-tauluun (`status = 'draft'`, `result_json` sisältä
 kentät kuin komentorivin JSON, mukaan lukien `lennot` ja `varauslinkki`). Jos Googlen
 haku epäonnistuu, worker kokeilee Kiwi-varahakua ja sen jälkeen Ryanair-varahakua ennen
 virheen tallentamista. Jos kaikki haut epäonnistuvat, tallennettu `status` ja virheviesti
-ovat Googlen haun mukaiset.
+ovat Googlen haun mukaiset. Worker ei käytä Playwright-varahakua eikä tarvitse
+`selain_haku.py`-tiedostoa.
 
 Workerin Kiwi-varahaku on testattu oikeassa Cloudflare-ympäristössä 24.12.2026
 väliaikaisella tilillä reitillä HEL–BCN 2027-02-10. Kun Googlen haku epäonnistui,
@@ -127,7 +143,8 @@ lento FR 9144). Reitillä HEL–BCN Ryanair ei tarjoa suoraa lentoa, joten haku 
 
 Hakujen väliin jää tahdistus: worker odottaa 12 sekuntia ennen seuraavaa reittiä.
 Jos haku epäonnistuu, worker yrittää uudelleen ja odottaa syyn mukaan: esto 30 s,
-rate limit 60 s, rakennevirhe 5 s ja 10 s. Epäonnistunut haku tallentuu myös
+rate limit 60 s, varmistussivu tai tyhjä sovelluskuori 1 s ja 2 s, muu rakennevirhe
+5 s ja 10 s. Epäonnistunut haku tallentuu myös
 `drafts`-tauluun, jossa `status` on virheen koodi ja `result_json` sisältää
 virheen viestin:
 
@@ -182,9 +199,24 @@ curl "http://127.0.0.1:8787/cdn-cgi/handler/scheduled?cron=0+6+*+*+*"
   ilman API-avainta. Se palauttaa vain suorat Ryanair-lennot, vain yhdensuuntaiset
   lennot, vain economy-luokan ja vain yhden aikuisen. `co2_g` ja `varauslinkki` ovat
   `null`. Muilla reiteillä haku palauttaa 0 vaihtoehtoa.
+- **Playwright-varahaku (valinnainen, vain komentorivi).** Jos Google, Kiwi ja Ryanair
+  eivät palauta tuloksia, komentorivi avaa Chromiumin ja hakee tulokset Skyscannerista,
+  Momondosta ja KAYAKista. Se tukee vain yhdensuuntaisia lentoja, economy-luokkaa ja
+  yhtä aikuista. `lennot` on tyhjä lista eikä `varauslinkki`-linkkiä muodosteta, koska
+  sivun tekstistä ei saada lentonumeroita. `co2_g` on `null`. KAYAK näyttää hinnan
+  sivun omassa valuutassa (esimerkiksi USD); `valuutta`-kenttä kertoo todellisen
+  valuutan. Selainvarahaku on hidas (noin 10–20 sekuntia palvelua kohden) ja sivut
+  voivat estää automaation. Cloudflare Worker ei käytä tätä varahakua.
 - **Nopeat peräkkäiset haut.** Google rajoittaa pyyntöjä. Komentorivi yrittää kolme
   kertaa ja odottaa välissä 5 ja 10 sekuntia. Worker odottaa 12 sekuntia reittien
   välissä ja pidempään eston (30 s) tai rate limitin (60 s) jälkeen.
+- **Varmistussivu ja tyhjä sovelluskuori (FLI:n tapa).** Jos Google palauttaa
+  "Verifying..."-varmistussivun (`/sgsync`) tai tyhjän sovelluskuoren ilman
+  lentorivejä, työkalu tyhjentää evästeet (uusi istunto) ja yrittää enintään kolme
+  kertaa tauoilla 1 s ja 2 s. Testi 25.12.2026: Google palautti yhä tyhjän
+  sovelluskuoren, joten evästeiden tyhjennys ei palauttanut Googlen tuloksia.
+  Myös FLI-repo v0.11.1 itse antoi samasta syystä virheen (`no flights array at
+  inner[2]/[3]`). Siksi haku jatkuu edelleen Kiwi-varahakuun.
 - **Vain yhdensuuntainen varauslinkki.** Menopaluun `varauslinkki` on `null`.
 - **Ei monivaiheisia (multi-city) hakuja.** `rakenna_params` tukee yhtä tai kahta
   matkasuuntaa.
@@ -194,12 +226,36 @@ curl "http://127.0.0.1:8787/cdn-cgi/handler/scheduled?cron=0+6+*+*+*"
   Kiwi-varahaku on testattu oikeassa Cloudflare-ympäristössä, mutta Googlen haku voi
   silti epäonnistua. Testaa worker omalla tililläsi ennen tuotantoa.
 
+## Playwright-varahaun testit (25.12.2026)
+
+Selainhaku ajettiin reitille HEL–BCN 10.2.2027 oikealla Chromiumilla
+(Playwright). Paikallinen Chromium saatiin käyntiin, mutta Skyscanner, Momondo ja
+KAYAK ohjasivat virtuaalikoneen IP-osoitteen captcha-sivulle. Sivujen todelliset
+tulossivut haettiin siksi pilviselaimella, ja niiden tuloskortit ajettiin
+`selain_haku.py`:n parseilla:
+
+- Skyscanner: 11 korttia, 11 tulosta, halvin 62 EUR (Ryanair/easyJet).
+- Momondo: 58 korttia, 50 tulosta, halvin 64 EUR (Ryanair/Wizz Air).
+- KAYAK: 62 korttia, 50 tulosta, halvin 71 USD (Ryanair/Wizz Air).
+
+Pois jääneet kortit olivat mainoksia, tyhjiä tai hinnattomia rivejä. Testissä
+korjattiin parseri: sivun valikkoteksti (esim. "Siirry tuloksen tietoihin") ei
+enää päädy lentoyhtiöksi, pelkillä isoilla kirjaimilla kirjoitetut lentoyhtiöt
+(KLM, SAS) tunnistetaan, eivätkä lentokenttäkoodit (HEL, BCN, AMS) tai
+hintaluokat (esim. "Economy Superlight") tule lentoyhtiöiksi.
+
+Koko ketju Google → Kiwi → Ryanair → selain testattiin oikealla Chromiumilla
+niin, että Google, Kiwi ja Ryanair palauttivat tyhjän tuloksen ja sivut
+palveltiin pilvestä kerätyillä oikeilla tuloskorteilla. Skyscanner antoi 11
+tulosta, Momondo 50 ja KAYAK 50. Jos kaikki selainsivut olivat tyhjiä, haku
+palautti tyhjän listan; Google-virheen tapauksessa se palautti Googlen virheen.
+`--no-playwright` ohittaa selaimen.
+
 ## Jatkokehitysideoita
 
 - Suodattimet: lentoyhtiöt, lähtö- ja saapumisaikaikkuna, kesto ja vaihtoaikarajat.
 - Varauslinkki myös menopaluulle (vaatii paluulennon hakemisen erikseen).
 - CO2-tiedot ja muut matkustusluokat myös Kiwi-varahakuun.
-- Selainpohjainen haku (esim. Playwright), jos Google ja Kiwi estävät HTTP-haun.
 
 ## Lisenssi
 
