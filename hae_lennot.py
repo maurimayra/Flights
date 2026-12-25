@@ -12,7 +12,9 @@ muuttaa sivuansa tai estaa IP-osoitteen.
 Jos Google ei palauta hakutuloksia (esim. uusi sovelluskuori 16.12.2026 alkaen),
 haku palaa automaattisesti Kiwi.comin julkiseen GraphQL-rajapintaan. Jos myos Kiwi
 epaonnistuu, haku kokeilee Ryanairin julkista farfnd-rajapintaa (vain suorat
-Ryanair-lennot, yhdensuuntainen, economy ja yksi aikuinen).
+Ryanair-lennot, yhdensuuntainen, economy ja yksi aikuinen). Komentorilla on
+lisaksi valinnainen Playwright-varahaku (Skyscanner, Momondo, KAYAK) erillisessa
+selain_haku.py-tiedostossa; Cloudflare-worker ei tarvitse sita.
 
 Haku parametrien rakennus (rakenna_params, rakenna_kiwi_haku, rakenna_ryanair_haku)
 ja tulosten parsinta (parsii, parsii_kiwi, parsii_ryanair) on puhdasta Pythonia,
@@ -134,6 +136,14 @@ class RakenneVirhe(HakuVirhe):
     koodi = "rakenne"
 
 
+class VarmistusVirhe(EstoVirhe):
+    """Google palautti 'Verifying...'-varmistussivun (/sgsync)."""
+
+
+class TyhjaKuoriVirhe(RakenneVirhe):
+    """Google palautti tyhjän sovelluskuoren ilman lentorivejä."""
+
+
 # Merkit, joista esto- tai consent-sivun tunnistaa.
 _ESTON_MERKIT = (
     "unusual traffic",
@@ -143,6 +153,11 @@ _ESTON_MERKIT = (
     "consent.google",
     "before you continue to google",
 )
+
+# 'Verifying...'-sivun merkit. FLI-repo selvitti, että sivun asettamat evästeet
+# (esim. NID) pitävät varmistuksen päällä samassa istunnossa, joten evästeet
+# tyhjennetään ja pyyntö yritetään uudelleen.
+_VARMISTUKSEN_MERKIT = ("verifying...", "/sgsync")
 
 SEAT_KOODIT = {
     "economy": 1,
@@ -299,10 +314,17 @@ def _pvm_muoto(pvm) -> str | None:
 def _syy_tyhjasta(html: str) -> HakuVirhe:
     """Paattele, miksi vastauksessa ei ole hakutuloksia (esto, rate limit tai rakenne)."""
     ala = html.lower()
-    if any(m in ala for m in _ESTON_MERKIT):
-        return EstoVirhe("Google palautti esto- tai consent-sivun.")
+    if any(m in ala for m in _VARMISTUKSEN_MERKIT):
+        return VarmistusVirhe("Google palautti 'Verifying...'-varmistussivun.")
     if "too many requests" in ala or "quota exceeded" in ala:
         return RateLimitVirhe("Google rajoitti pyyntoja.")
+    if _SCRIPT_HAKU.search(html) is not None:
+        # Sivulla on ds:1-data, mutta ei lentorivejä: tyhjä sovelluskuori.
+        # Sivu sisältää myös sana 'captcha' skripteissään, joten tämä tarkistetaan
+        # ennen esto-merkkejä.
+        return TyhjaKuoriVirhe("Google palautti tyhjän sovelluskuoren ilman lentorivejä.")
+    if any(m in ala for m in _ESTON_MERKIT):
+        return EstoVirhe("Google palautti esto- tai consent-sivun.")
     return RakenneVirhe(
         "Google palautti sivun ilman hakutuloksia. Uusi selainversio voi ladata "
         "tulokset vasta selaimessa, tai sivun rakenne muuttui."
@@ -337,10 +359,16 @@ def parsii(
     else:
         data = body.split("data:", 1)[1].rsplit(",", 1)[0]
 
+    payload = None
     try:
         payload = json.loads(data)
         rivit = payload[3][0]
     except (IndexError, TypeError, KeyError, ValueError):
+        if isinstance(payload, list) and len(payload) <= 2:
+            # Uusi sovelluskuori: ds:1 sisältää vain asetukset, ei lentorivejä.
+            raise TyhjaKuoriVirhe(
+                "Google palautti tyhjän sovelluskuoren ilman lentorivejä."
+            ) from None
         raise RakenneVirhe(
             "Google palautti sivun ilman hakutuloksia. Uusi selainversio voi ladata "
             "tulokset vasta selaimessa, tai sivun rakenne muuttui."
@@ -793,6 +821,7 @@ def _hae_html_sync(params: dict[str, str]) -> str:
     import primp
 
     # Google estää nopeat peräkkäiset haut: yritä muutama kerta tuoreella istunnolla.
+    # Uusi primp.Client tyhjentää evästeet, joten jäljelle jäävät vain consent-evästeet.
     viimeisin: HakuVirhe | None = None
     for yritys in range(3):
         client = primp.Client(
@@ -816,12 +845,44 @@ def _hae_html_sync(params: dict[str, str]) -> str:
             return vastaus.text
         else:
             viimeisin = _syy_tyhjasta(vastaus.text)
-        if isinstance(viimeisin, RakenneVirhe):
-            break
+            if isinstance(viimeisin, RakenneVirhe) and not isinstance(
+                viimeisin, TyhjaKuoriVirhe
+            ):
+                break
         if yritys < 2:
-            time.sleep(5 * (yritys + 1))
+            # FLI-repon tapaan varmistussivun tai tyhjän kuoren jälkeen yritetään
+            # pian uudelleen tuoreilla evästeillä.
+            if isinstance(viimeisin, (VarmistusVirhe, TyhjaKuoriVirhe)):
+                time.sleep(1 if yritys == 0 else 2)
+            else:
+                time.sleep(5 * (yritys + 1))
 
     raise viimeisin or RakenneVirhe("Google ei palauttanut hakutuloksia.")
+
+
+def _hae_selain(
+    lahto: str,
+    kohde: str,
+    pvm: str,
+    paluu: str | None = None,
+    valuutta: str = "EUR",
+    kieli: str = "fi",
+    max_stops: int | None = None,
+    aikuisia: int = 1,
+    luotto: str = "economy",
+) -> list[dict]:
+    """Kokeile valinnaista Playwright-varahakua (Skyscanner, Momondo, KAYAK).
+
+    Moduuli selain_haku on erillinen lisays. Jos se puuttuu tai Playwrightia ei
+    ole asennettu, palautetaan tyhja lista eika Cloudflare-worker tarvitse sita.
+    """
+    try:
+        from selain_haku import hae_selain
+    except Exception:  # noqa: BLE001
+        return []
+    return hae_selain(
+        lahto, kohde, pvm, paluu, valuutta, kieli, max_stops, aikuisia, luotto
+    )
 
 
 def hae(
@@ -834,6 +895,7 @@ def hae(
     max_stops: int | None = None,
     aikuisia: int = 1,
     luotto: str = "economy",
+    kayta_selain: bool = True,
 ) -> list[dict]:
     params = rakenna_params(
         lahto=lahto,
@@ -846,24 +908,46 @@ def hae(
         aikuisia=aikuisia,
         luotto=luotto,
     )
+    google_tulos: list[dict] | None = None
+    google_virhe: HakuVirhe | None = None
     try:
         html = _hae_html_sync(params)
-        return parsii(html, valuutta, kieli, paluu is None)
-    except HakuVirhe as google_virhe:
-        if luotto != "economy":
-            raise
+        google_tulos = parsii(html, valuutta, kieli, paluu is None)
+        if google_tulos:
+            return google_tulos
+    except HakuVirhe as e:
+        google_virhe = e
+
+    if luotto == "economy":
         try:
-            return hae_kiwi(
+            tulos = hae_kiwi(
                 lahto, kohde, pvm, paluu, valuutta, kieli, max_stops, aikuisia, luotto
             )
-        except Exception:
+            if tulos:
+                return tulos
+        except Exception:  # noqa: BLE001
             pass
         try:
-            return hae_ryanair(
+            tulos = hae_ryanair(
                 lahto, kohde, pvm, paluu, valuutta, kieli, max_stops, aikuisia, luotto
             )
-        except Exception:
-            raise google_virhe from None
+            if tulos:
+                return tulos
+        except Exception:  # noqa: BLE001
+            pass
+        if kayta_selain:
+            try:
+                tulos = _hae_selain(
+                    lahto, kohde, pvm, paluu, valuutta, kieli, max_stops, aikuisia, luotto
+                )
+                if tulos:
+                    return tulos
+            except Exception:  # noqa: BLE001
+                pass
+
+    if google_tulos is not None:
+        return google_tulos
+    raise google_virhe or HakuVirhe("Google ei palauttanut hakutuloksia.")
 
 
 def main() -> int:
@@ -882,6 +966,12 @@ def main() -> int:
         choices=["economy", "premium-economy", "business", "first"],
     )
     ap.add_argument("--json", action="store_true", help="Tulosta JSON")
+    ap.add_argument(
+        "--no-playwright",
+        action="store_true",
+        dest="ei_playwright",
+        help="Ohita valinnainen Playwright-varahaku (Skyscanner, Momondo, KAYAK)",
+    )
     a = ap.parse_args()
 
     try:
@@ -895,6 +985,7 @@ def main() -> int:
             a.max_stops,
             a.aikuisia,
             a.cabin,
+            kayta_selain=not a.ei_playwright,
         )
     except Exception as e:  # noqa: BLE001
         print("Virhe:", e, file=sys.stderr)
