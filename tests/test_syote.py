@@ -1,0 +1,75 @@
+import unittest
+
+import hae_lennot as h
+
+
+class SyoteTest(unittest.TestCase):
+    def test_kelvolliset_syotteet_hyvaksytaan(self):
+        for lahto, kohde in (("HEL", "BCN"), ("hel", "bcn")):
+            with self.subTest(lahto=lahto, kohde=kohde):
+                params = h.rakenna_params(lahto, kohde, "2027-02-10")
+                self.assertEqual(set(params), {"tfs", "hl", "curr"})
+                self.assertEqual(params["hl"], "fi")
+                self.assertEqual(params["curr"], "EUR")
+
+        params = h.rakenna_params(
+            "HEL",
+            "BCN",
+            "2027-02-10",
+            paluu="2027-02-17",
+            max_stops=0,
+            aikuisia=3,
+            luotto="business",
+        )
+        self.assertTrue(params["tfs"])
+
+    def test_vaara_iata_koodi(self):
+        for huono in ("XX", "HEL1", "HE", "", None):
+            with self.subTest(huono=huono):
+                with self.assertRaises(h.SyoteVirhe):
+                    h.rakenna_params(huono, "BCN", "2027-02-10")
+                with self.assertRaises(h.SyoteVirhe):
+                    h.rakenna_params("HEL", huono, "2027-02-10")
+
+    def test_vaara_paivamaara(self):
+        for huono in ("2027-2-10", "2027-13-10", "2027-02-30", "10.2.2027", ""):
+            with self.subTest(huono=huono):
+                with self.assertRaises(h.SyoteVirhe):
+                    h.rakenna_params("HEL", "BCN", huono)
+                with self.assertRaises(h.SyoteVirhe):
+                    h.rakenna_params("HEL", "BCN", "2027-02-10", paluu=huono)
+
+    def test_paluupaiva_ei_voi_olla_ennen_lahtopaivaa(self):
+        with self.assertRaises(h.SyoteVirhe):
+            h.rakenna_params("HEL", "BCN", "2027-02-10", paluu="2027-02-09")
+
+    def test_tuntematon_luokka(self):
+        with self.assertRaises(h.SyoteVirhe):
+            h.rakenna_params("HEL", "BCN", "2027-02-10", luotto="premium")
+
+    def test_aikuisten_maara(self):
+        for huono in (0, -1, True, "2", 1.5):
+            with self.subTest(huono=huono):
+                with self.assertRaises(h.SyoteVirhe):
+                    h.rakenna_params("HEL", "BCN", "2027-02-10", aikuisia=huono)
+
+    def test_valilaskujen_maara(self):
+        for huono in (-1, True, "1", 1.5):
+            with self.subTest(huono=huono):
+                with self.assertRaises(h.SyoteVirhe):
+                    h.rakenna_params("HEL", "BCN", "2027-02-10", max_stops=huono)
+
+    def test_kiwi_ja_ryanair_tarkistavat_syotteen(self):
+        with self.assertRaises(h.SyoteVirhe):
+            h.rakenna_kiwi_haku("HEL", "BCN", "2027-02-10", paluu="2027-02-09")
+        with self.assertRaises(h.SyoteVirhe):
+            h.rakenna_kiwi_haku("XX", "BCN", "2027-02-10")
+        with self.assertRaises(h.SyoteVirhe):
+            h.rakenna_ryanair_haku("HEL", "BCN", "2027-13-01")
+
+    def test_syotevirheen_koodi(self):
+        self.assertEqual(h.SyoteVirhe.koodi, "syote")
+
+
+if __name__ == "__main__":
+    unittest.main()
