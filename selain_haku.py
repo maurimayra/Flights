@@ -161,10 +161,15 @@ def parsii_skyscanner(tekstit: list[str], pvm: str, valuutta: str = "EUR") -> li
 
         kesto_min = 0
         kesto = re.search(
-            r"kestää\s+(\d+)\s*tunti(?:a)?(?:\s+(?:ja\s+)?(\d+)\s*min(?:uuttia)?)?", teksti
+            r"kestää\s+(?:(\d+)\s*tunti(?:a)?(?:\s+(?:ja\s+)?(\d+)\s*min(?:uuttia)?)?"
+            r"|(\d+)\s*min(?:uuttia)?)",
+            teksti,
         )
         if kesto:
-            kesto_min = int(kesto.group(1)) * 60 + int(kesto.group(2) or 0)
+            if kesto.group(3) is not None:
+                kesto_min = int(kesto.group(3))
+            else:
+                kesto_min = int(kesto.group(1)) * 60 + int(kesto.group(2) or 0)
         else:
             for rivi in teksti.splitlines():
                 osuma = re.match(r"^\s*(\d+)\s*t(?:\s+(\d+)\s*min)?\s*$", rivi)
@@ -495,6 +500,11 @@ def hae_selain(
             virheet.append(f"{nimi}: {e}")
             continue
         if tulos:
-            return tulos
+            if max_stops is not None:
+                tulos = [
+                    x for x in tulos if (x.get("vaihdot") or 0) <= max_stops
+                ]
+            if tulos:
+                return tulos
         virheet.append(f"{nimi}: ei tuloksia")
     raise HakuVirhe("Selainvarahaku ei palauttanut tuloksia (" + "; ".join(virheet) + ").")
