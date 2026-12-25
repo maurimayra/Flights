@@ -132,6 +132,19 @@ JSON-tulosteessa jokaisella vaihtoehdolla on nämä kentät:
   esimerkiksi "Useita" tai "Multiple airlines".
 - `co2_g` voi olla `null`, kun tulos tulee Kiwi-varahausta (Kiwi ei anna CO2-tietoa).
 
+## Testit
+
+Regressiotestit tarkistavat parserit, syötetarkistuksen ja varahakuketjun. Testit
+käyttävät vain Pythonin standardikirjastoa. Ne eivät tarvitse verkkoa, Playwrightia
+eikä Cloudflare-ympäristöä.
+
+```bash
+python3 -m unittest discover -s tests -t . -v
+```
+
+GitHub Actions ajaa samat testit jokaisesta pushista ja vetopyynnöstä
+(`.github/workflows/testit.yml`).
+
 ## Cloudflare Worker ja D1 (valinnainen)
 
 `worker.py` hakee `routes`-taulun aktiiviset reitit D1:stä, hakee niiden hinnat ja
