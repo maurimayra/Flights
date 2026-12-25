@@ -44,7 +44,7 @@ _EI_ALKU = re.compile(
 # Hintaluokkien nimet (esim. "Economy Superlight + Basic") eivat ole lentoyhtioita.
 _FAARALUOKKA = re.compile(
     r"^(?:economy|basic|premium|business|first|comfort|flex|light|superlight|plus)"
-    r"(?:\s|$|\+)",
+    r"(?:[\s+\-–]|$)",
     re.IGNORECASE,
 )
 
@@ -90,7 +90,9 @@ def _hinta_tekstista(teksti: str, valuutta: str = "EUR") -> tuple[float | int | 
         loytyi = "USD"
     else:
         return None, valuutta.upper()
-    puhdas = raaka.replace("\u00a0", "").replace(" ", "").replace(",", ".")
+    puhdas = raaka.replace("\u00a0", "").replace(" ", "")
+    # Tuhaterottimet (esim. "1,027" tai "1.234") pois, desimaalipilkku pisteeksi.
+    puhdas = re.sub(r"(?<=\d)[.,](?=\d{3}(?:[.,]|$))", "", puhdas).replace(",", ".")
     try:
         arvo = float(puhdas)
     except ValueError:
@@ -264,7 +266,7 @@ def _lentoyhtio_kortista(rivit: list[str]) -> str:
             continue
         if re.fullmatch(r"[A-Z]{3}-[A-Z]{3}", rivi):
             continue
-        if re.fullmatch(r"[A-ZÅÄÖ][\w .,&'’()\-/]+", rivi):
+        if re.fullmatch(r"[A-Za-zÅÄÖåäö][\w .,&'’()\-/]+", rivi):
             if not re.search(r"[a-zäöüåé]", rivi):
                 continue
             kirjavat.append(_lentoyhtio_norm(rivi))
