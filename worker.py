@@ -15,7 +15,14 @@ from urllib.parse import urlencode
 from workers import WorkerEntrypoint, fetch
 
 import hae_lennot
-from hae_lennot import EstoVirhe, HakuVirhe, RakenneVirhe, RateLimitVirhe
+from hae_lennot import (
+    EstoVirhe,
+    HakuVirhe,
+    RakenneVirhe,
+    RateLimitVirhe,
+    TyhjaKuoriVirhe,
+    VarmistusVirhe,
+)
 
 GOOGLE_FLIGHTS = "https://www.google.com/travel/flights"
 YRITYKSET = 3
@@ -101,6 +108,11 @@ def _rivit(tulos) -> list[dict]:
 
 def _tauko(virhe: Exception, yritys: int) -> int:
     """Kuinka kauan odotetaan ennen seuraavaa yritysta (sekunteina)."""
+    if isinstance(virhe, (VarmistusVirhe, TyhjaKuoriVirhe)):
+        # FLI-repon tapaan varmistussivun tai tyhjan kuoren jalkeen tuoreilla
+        # evasteilla pian uudelleen. Workerin fetch ei tallenna evasteita,
+        # joten jokainen yritys lahtee vain consent-evasteilla.
+        return 1 if yritys == 0 else 2
     if isinstance(virhe, RateLimitVirhe):
         return TAUKO_RATE_LIMIT_SEK
     if isinstance(virhe, EstoVirhe):
@@ -159,7 +171,9 @@ async def hae_reitti(rivi: dict) -> list[dict]:
                 f"Haku {nimi} yritys {yritys + 1}/{YRITYKSET} epaonnistui "
                 f"({getattr(viimeisin, 'koodi', 'tuntematon')}): {viimeisin}"
             )
-            if isinstance(viimeisin, RakenneVirhe):
+            if isinstance(viimeisin, RakenneVirhe) and not isinstance(
+                viimeisin, TyhjaKuoriVirhe
+            ):
                 break
         if yritys < YRITYKSET - 1:
             await asyncio.sleep(_tauko(viimeisin, yritys))
