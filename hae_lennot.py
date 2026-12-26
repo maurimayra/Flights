@@ -929,7 +929,7 @@ def _hae_html_sync(params: dict[str, str]) -> str:
             elif status in (401, 403, 451):
                 viimeisin = EstoVirhe(f"Google esti pyynnön (HTTP {status}).")
             elif status >= 400:
-                viimeisin = RakenneVirhe(
+                raise RakenneVirhe(
                     f"Google palautti odottamattoman vastauksen (HTTP {status})."
                 )
             elif _on_hakutulos(vastaus.text):
