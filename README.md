@@ -169,8 +169,8 @@ lento FR 9144). Reitillä HEL–BCN Ryanair ei tarjoa suoraa lentoa, joten haku 
 
 Hakujen väliin jää tahdistus: worker odottaa 12 sekuntia ennen seuraavaa reittiä.
 Jos haku epäonnistuu, worker yrittää uudelleen ja odottaa syyn mukaan: esto 30 s,
-rate limit 60 s, varmistussivu tai tyhjä sovelluskuori 1 s ja 2 s, muu rakennevirhe
-5 s ja 10 s. Epäonnistunut haku tallentuu myös
+rate limit 60 s, varmistussivu tai tyhjä sovelluskuori 1 s ja 2 s. Muu rakennevirhe
+palautuu heti ilman uudelleenyritystä. Epäonnistunut haku tallentuu myös
 `drafts`-tauluun, jossa `status` on virheen koodi ja `result_json` sisältää
 virheen viestin:
 
@@ -237,11 +237,13 @@ curl "http://127.0.0.1:8787/cdn-cgi/handler/scheduled?cron=0+6+*+*+*"
   hidas (noin 10–20 sekuntia palvelua kohden). Skyscanner voi estää datakeskus-IP:n
   captchalla, vaikka Momondo ja KAYAK toimivat. Cloudflare Worker ei käytä tätä
   varahakua.
-- **Nopeat peräkkäiset haut ja verkkohäiriöt.** Google rajoittaa pyyntöjä. Komentorivi
-  yrittää kolme kertaa ja odottaa välissä 5 ja 10 sekuntia. Myös verkkoyhteysvirheet
-  ja odottamattomat HTTP-vastaukset siirtävät haun varahakuihin. Worker odottaa
-  12 sekuntia reittien välissä ja pidempään eston (30 s) tai rate limitin (60 s)
-  jälkeen.
+- **Nopeat peräkkäiset haut ja verkkohäiriöt.** Google rajoittaa pyyntöjä. Kun
+  vastaus on HTTP 401, 403, 451 tai 429, tai kun verkkoyhteys katkeaa, komentorivi
+  yrittää kolme kertaa ja odottaa välissä 5 ja 10 sekuntia. Muut HTTP 4xx- ja
+  5xx-vastaukset (esimerkiksi 400, 404, 500 ja 503) palauttavat rakennevirheen heti
+  ilman uudelleenyritystä. Verkkoyhteysvirheet ja odottamattomat HTTP-vastaukset
+  siirtävät haun varahakuihin. Worker odottaa 12 sekuntia reittien välissä ja
+  pidempään eston (30 s) tai rate limitin (60 s) jälkeen.
 - **Varmistussivu ja tyhjä sovelluskuori (FLI:n tapa).** Jos Google palauttaa
   "Verifying..."-varmistussivun (`/sgsync`) tai tyhjän sovelluskuoren ilman
   lentorivejä, työkalu tyhjentää evästeet (uusi istunto) ja yrittää enintään kolme
