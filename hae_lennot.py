@@ -3,26 +3,19 @@
 
 Kaytto:
     python hae_lennot.py HEL BCN 2027-02-10
-    python hae_lennot.py HEL BCN 2027-02-10 --return 2027-02-17 --max 3 --json
+    python hae_lennot.py HEL BCN 2027-02-10 --return 2027-02-17 --max-stops 3 --json
 
 Menetelma: Google Flightsin julkinen haku (tfs-protobuf-parametri) + HTML-vastauksen
-parsinta. Ei API-avainta, ei selainta. Ei myoskaan mitaan virallista tukea: Google voi
-muuttaa sivuansa tai estaa IP-osoitteen.
+parsinta. Ei API-avainta, ei selainta. Google voi muuttaa sivuansa tai estaa IP-osoitteen.
 
-Jos Google ei palauta hakutuloksia (esim. uusi sovelluskuori 16.12.2026 alkaen),
-haku palaa automaattisesti Kiwi.comin julkiseen GraphQL-rajapintaan. Jos myos Kiwi
-epaonnistuu, haku kokeilee Ryanairin julkista farfnd-rajapintaa (vain suorat
-Ryanair-lennot, yhdensuuntainen, economy ja yksi aikuinen). Komentorilla on
-lisaksi valinnainen Playwright-varahaku (Skyscanner, Momondo, KAYAK) erillisessa
-selain_haku.py-tiedostossa; Cloudflare-worker ei tarvitse sita.
-
-Haku parametrien rakennus (rakenna_params, rakenna_kiwi_haku, rakenna_ryanair_haku)
-ja tulosten parsinta (parsii, parsii_kiwi, parsii_ryanair) on puhdasta Pythonia,
-joten samaa koodia voi kayttaa myos Cloudflare-workerissa (worker.py). Komentorivikaytto
-tarvitsee primp-paketin HTTP-pyyntoihin.
+Jos Google ei palauta hakutuloksia, haku palaa Kiwi.comin GraphQL-rajapintaan, sitten
+Ryanairin farfnd-rajapintaan ja komentorilla Playwright-varahakuun (selain_haku.py).
+Haku- ja parsintakoodi on puhdasta Pythonia, joten se toimii myos worker.py:ssa;
+komentorivi tarvitsee primp-paketin HTTP-pyyntoihin.
 """
 import argparse
 import base64
+import importlib.util
 import json
 import re
 import sys
@@ -32,56 +25,49 @@ from urllib.parse import urlencode
 # Google nayttaa EU/edustapalvelin-IP:ille consent-sivun ilman naita evasteita.
 CONSENT_COOKIES = {
     "CONSENT": "YES+cb.20240101-00-p0.en+FX+000",
-    "SOCS": (
-        "CAISNQgQEitib3FfaWRlbnRpdHlmcm9udGVuZHVpc2VydmVyXzIwMjMwODEwLjA4X3Ax"
-        "GgJlbiACGgYIgLC_pwY"
-    ),
+    "SOCS": "CAISNQgQEitib3FfaWRlbnRpdHlmcm9udGVuZHVpc2VydmVyXzIwMjMwODEwLjA4X3AxGgJlbiACGgYIgLC_pwY",
 }
 
 # Kiwi.comin julkinen GraphQL-rajapinta (ei API-avainta).
 KIWI_URL = "https://api.skypicker.com/umbrella/v2/graphql"
 KIWI_OTSIKOT = {
-    "Content-Type": "application/json",
-    "Accept": "application/json",
-    "Origin": "https://www.kiwi.com",
-    "Referer": "https://www.kiwi.com/",
+    "Content-Type": "application/json", "Accept": "application/json",
+    "Origin": "https://www.kiwi.com", "Referer": "https://www.kiwi.com/",
 }
 
 # Ryanairin julkinen farfnd-hintarajapinta (ei API-avainta).
 RYANAIR_URL = "https://www.ryanair.com/api/farfnd/v4/oneWayFares"
 RYANAIR_OTSIKOT = {
     "Accept": "application/json",
-    "Origin": "https://www.ryanair.com",
-    "Referer": "https://www.ryanair.com/",
+    "Origin": "https://www.ryanair.com", "Referer": "https://www.ryanair.com/",
 }
 
 _KIWI_SEGMENTTI = """
-  code
-  duration
-  carrier { code name }
-  source { localTime station { code name } }
-  destination { localTime station { code name } }
+code
+duration
+carrier { code name }
+source { localTime station { code name } }
+destination { localTime station { code name } }
 """
 
 KIWI_HAKU_YHDEN = (
     """
 query($search: SearchOnewayInput!, $filter: ItinerariesFilterInput,
-      $options: ItinerariesOptionsInput) {
-  onewayItineraries(search: $search, filter: $filter, options: $options) {
-    __typename
-    ... on AppError { error: message }
-    ... on Itineraries {
-      itineraries {
-        __typename
-        id
-        duration
-        price { amount }
-        ... on ItineraryOneWay {
-          sector { sectorSegments { segment { %s } } }
-        }
-      }
-    }
-  }
+$options: ItinerariesOptionsInput) {
+onewayItineraries(search: $search, filter: $filter, options: $options) {
+__typename
+... on AppError { error: message }
+... on Itineraries {
+itineraries {
+__typename
+id
+duration
+price { amount }
+... on ItineraryOneWay {
+sector { sectorSegments { segment { %s } } }
+}
+}
+}
 }
 """
     % _KIWI_SEGMENTTI
@@ -90,23 +76,22 @@ query($search: SearchOnewayInput!, $filter: ItinerariesFilterInput,
 KIWI_HAKU_MENOPALUU = (
     """
 query($search: SearchReturnInput!, $filter: ItinerariesFilterInput,
-      $options: ItinerariesOptionsInput) {
-  returnItineraries(search: $search, filter: $filter, options: $options) {
-    __typename
-    ... on AppError { error: message }
-    ... on Itineraries {
-      itineraries {
-        __typename
-        id
-        duration
-        price { amount }
-        ... on ItineraryReturn {
-          outbound { sectorSegments { segment { %s } } }
-          inbound { sectorSegments { segment { %s } } }
-        }
-      }
-    }
-  }
+$options: ItinerariesOptionsInput) {
+returnItineraries(search: $search, filter: $filter, options: $options) {
+__typename
+... on AppError { error: message }
+... on Itineraries {
+itineraries {
+__typename
+id
+duration
+price { amount }
+... on ItineraryReturn {
+outbound { sectorSegments { segment { %s } } }
+inbound { sectorSegments { segment { %s } } }
+}
+}
+}
 }
 """
     % (_KIWI_SEGMENTTI, _KIWI_SEGMENTTI)
@@ -119,7 +104,7 @@ class HakuVirhe(RuntimeError):
 
 
 class EstoVirhe(HakuVirhe):
-    """Google esti pyynnon (esto-, captcha- tai consent-sivu, HTTP 403)."""
+    """Google esti pyynnon (esto-, captcha- tai consent-sivu, HTTP 401, 403 tai 451)."""
 
     koodi = "esto"
 
@@ -165,17 +150,8 @@ _ESTON_MERKIT = (
 # tyhjennetään ja pyyntö yritetään uudelleen.
 _VARMISTUKSEN_MERKIT = ("verifying...", "/sgsync")
 
-SEAT_KOODIT = {
-    "economy": 1,
-    "premium-economy": 2,
-    "business": 3,
-    "first": 4,
-}
-TRIP_KOODIT = {
-    "round-trip": 1,
-    "one-way": 2,
-    "multi-city": 3,
-}
+SEAT_KOODIT = {"economy": 1, "premium-economy": 2, "business": 3, "first": 4}
+TRIP_KOODIT = {"round-trip": 1, "one-way": 2, "multi-city": 3}
 ADULT = 1
 _MAKSIMI_UINT64 = (1 << 64) - 1
 
@@ -228,13 +204,15 @@ def _tarkista_haku(
     max_stops: int | None = None,
     aikuisia: int = 1,
     luotto: str = "economy",
-) -> None:
-    """Tarkista hakutiedot ennen verkkopyyntoja."""
+) -> tuple[str, str]:
+    """Tarkista hakutiedot ennen verkkopyyntoja ja palauta siistityt kenttakoodit."""
     from datetime import date
 
     for nimi, arvo in (("Lähtökenttä", lahto), ("Kohdekenttä", kohde)):
         if not isinstance(arvo, str) or not _IATA_KOODI.fullmatch(arvo.strip().upper()):
             raise SyoteVirhe(f"{nimi} pitää olla kolmen kirjaimen IATA-koodi.")
+    if pvm is None:
+        raise SyoteVirhe("Lähtöpäivä pitää olla muodossa YYYY-MM-DD.")
     for nimi, arvo in (("Lähtöpäivä", pvm), ("Paluupäivä", paluu)):
         if arvo is None:
             continue
@@ -246,17 +224,20 @@ def _tarkista_haku(
             raise SyoteVirhe(f"{nimi} ei ole kelvollinen päivämäärä.") from None
     if paluu is not None and paluu < pvm:
         raise SyoteVirhe("Paluupäivä ei voi olla ennen lähtöpäivää.")
-    if luotto not in SEAT_KOODIT:
+    if not isinstance(luotto, str) or luotto not in SEAT_KOODIT:
         raise SyoteVirhe("Tuntematon matkustusluokka: " + str(luotto))
     if isinstance(aikuisia, bool) or not isinstance(aikuisia, int):
         raise SyoteVirhe("Aikuisten määrä pitää olla kokonaisluku.")
     if aikuisia < 1:
         raise SyoteVirhe("Aikuisia pitää olla vähintään 1.")
+    if aikuisia > 9:
+        raise SyoteVirhe("Aikuisia voi olla enintään 9.")
     if max_stops is not None:
         if isinstance(max_stops, bool) or not isinstance(max_stops, int):
             raise SyoteVirhe("Välilaskujen enimmäismäärä pitää olla kokonaisluku.")
         if max_stops < 0:
             raise SyoteVirhe("Välilaskujen enimmäismäärä ei voi olla negatiivinen.")
+    return lahto.strip().upper(), kohde.strip().upper()
 
 
 def rakenna_params(
@@ -271,12 +252,14 @@ def rakenna_params(
     luotto: str = "economy",
 ) -> dict[str, str]:
     """Rakenna Google Flightsin hakuparametrit (tfs, hl, curr) ilman kirjastoja."""
-    _tarkista_haku(lahto, kohde, pvm, paluu, max_stops, aikuisia, luotto)
+    lahto, kohde = _tarkista_haku(
+        lahto, kohde, pvm, paluu, max_stops, aikuisia, luotto
+    )
     lennot = [
-        _flight_data(pvm, lahto.upper(), kohde.upper(), max_stops),
+        _flight_data(pvm, lahto, kohde, max_stops),
     ]
     if paluu:
-        lennot.append(_flight_data(paluu, kohde.upper(), lahto.upper(), max_stops))
+        lennot.append(_flight_data(paluu, kohde, lahto, max_stops))
 
     data = b"".join(_pituus_kentta(3, l) for l in lennot)
     # passengers (kentta 8) on pakattu toistuva enum; ADULT = 1.
@@ -368,6 +351,8 @@ def _syy_tyhjasta(html: str) -> HakuVirhe:
         return VarmistusVirhe("Google palautti 'Verifying...'-varmistussivun.")
     if "too many requests" in ala or "quota exceeded" in ala:
         return RateLimitVirhe("Google rajoitti pyyntoja.")
+    if "errorhasstatus: true" in ala:
+        return RakenneVirhe("Google palautti virhetilan (errorHasStatus: true).")
     if _SCRIPT_HAKU.search(html) is not None:
         # Sivulla on ds:1-data, mutta ei lentorivejä: tyhjä sovelluskuori.
         # Sivu sisältää myös sana 'captcha' skripteissään, joten tämä tarkistetaan
@@ -375,10 +360,7 @@ def _syy_tyhjasta(html: str) -> HakuVirhe:
         return TyhjaKuoriVirhe("Google palautti tyhjän sovelluskuoren ilman lentorivejä.")
     if any(m in ala for m in _ESTON_MERKIT):
         return EstoVirhe("Google palautti esto- tai consent-sivun.")
-    return RakenneVirhe(
-        "Google palautti sivun ilman hakutuloksia. Uusi selainversio voi ladata "
-        "tulokset vasta selaimessa, tai sivun rakenne muuttui."
-    )
+    return RakenneVirhe("Google palautti sivun ilman hakutuloksia. Uusi selainversio voi ladata tulokset vasta selaimessa, tai sivun rakenne muuttui.")
 
 
 def parsii(
@@ -408,8 +390,10 @@ def parsii(
     data_osuma = _DATA_HAKU.search(body)
     if data_osuma is not None:
         data = data_osuma.group(1)
-    else:
+    elif "data:" in body:
         data = body.split("data:", 1)[1].rsplit(",", 1)[0]
+    else:
+        raise RakenneVirhe("Google-sivun ds:1-skriptistä puuttui data.")
 
     payload = None
     try:
@@ -421,12 +405,11 @@ def parsii(
             raise TyhjaKuoriVirhe(
                 "Google palautti tyhjän sovelluskuoren ilman lentorivejä."
             ) from None
-        raise RakenneVirhe(
-            "Google palautti sivun ilman hakutuloksia. Uusi selainversio voi ladata "
-            "tulokset vasta selaimessa, tai sivun rakenne muuttui."
-        ) from None
+        raise RakenneVirhe("Google palautti sivun ilman hakutuloksia. Uusi selainversio voi ladata tulokset vasta selaimessa, tai sivun rakenne muuttui.") from None
     if rivit is None:
         return []
+    if not isinstance(rivit, list):
+        raise RakenneVirhe("Google-tulosten rakenne ei vastannut odotettua muotoa.")
 
     tulos = []
     for k in rivit:
@@ -485,19 +468,11 @@ def parsii(
             varauslinkki = None
             if yhdensuunta:
                 jalat = [
-                    {
-                        "lahto": o["lahto_koodi"],
-                        "kohde": o["kohde_koodi"],
-                        "pvm": _pvm_muoto(o["lahto_pvm"]),
-                        "lentoyhtio": o["lentoyhtio"],
-                        "lentonumero": o["lentonumero"],
-                    }
+                    {"lahto": o["lahto_koodi"], "kohde": o["kohde_koodi"], "pvm": _pvm_muoto(o["lahto_pvm"]),
+                     "lentoyhtio": o["lentoyhtio"], "lentonumero": o["lentonumero"]}
                     for o in osat
                 ]
-                if all(
-                    j["lahto"] and j["kohde"] and j["pvm"] and j["lentoyhtio"] and j["lentonumero"]
-                    for j in jalat
-                ):
+                if all(j["lahto"] and j["kohde"] and j["pvm"] and j["lentoyhtio"] and j["lentonumero"] for j in jalat):
                     varauslinkki = rakenna_varauslinkki(
                         jalat,
                         valuutta=valuutta,
@@ -557,11 +532,11 @@ def rakenna_kiwi_haku(
     """Rakenna Kiwi.comin GraphQL-haku (query, variables, feature)."""
     from datetime import date
 
-    _tarkista_haku(lahto, kohde, pvm, paluu, max_stops, aikuisia)
+    lahto, kohde = _tarkista_haku(lahto, kohde, pvm, paluu, max_stops, aikuisia)
     maks = 2 if max_stops is None else max(0, min(max_stops, 4))
     itinerary = {
-        "source": {"ids": [f"Station:{lahto.upper()}"]},
-        "destination": {"ids": [f"Station:{kohde.upper()}"]},
+        "source": {"ids": [f"Station:{lahto}"]},
+        "destination": {"ids": [f"Station:{kohde}"]},
         "outboundDepartureDate": {
             "start": f"{pvm}T00:00:00",
             "end": f"{pvm}T23:59:59",
@@ -683,10 +658,7 @@ def parsii_kiwi(
             )
 
         varauslinkki = None
-        if yhdensuunta and all(
-            j["lahto"] and j["kohde"] and j["pvm"] and j["lentoyhtio"] and j["lentonumero"]
-            for j in jalat
-        ):
+        if yhdensuunta and all(j["lahto"] and j["kohde"] and j["pvm"] and j["lentoyhtio"] and j["lentonumero"] for j in jalat):
             try:
                 varauslinkki = rakenna_varauslinkki(
                     jalat,
@@ -731,10 +703,10 @@ def rakenna_ryanair_haku(
     valuutta: str = "EUR",
 ) -> dict[str, str]:
     """Rakenna Ryanairin farfnd-hinnanhaun GET-parametrit."""
-    _tarkista_haku(lahto, kohde, pvm)
+    lahto, kohde = _tarkista_haku(lahto, kohde, pvm)
     return {
-        "departureAirportIataCode": lahto.upper(),
-        "arrivalAirportIataCode": kohde.upper(),
+        "departureAirportIataCode": lahto,
+        "arrivalAirportIataCode": kohde,
         "outboundDepartureDateFrom": pvm,
         "outboundDepartureDateTo": pvm,
         "currency": valuutta.upper(),
@@ -970,6 +942,8 @@ def _hae_selain(
     try:
         from selain_haku import hae_selain
     except Exception:  # noqa: BLE001
+        return []
+    if importlib.util.find_spec("playwright") is None:
         return []
     return hae_selain(
         lahto, kohde, pvm, paluu, valuutta, kieli, max_stops, aikuisia, luotto
