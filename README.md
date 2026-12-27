@@ -24,6 +24,7 @@ ajastetusti ja tallentaa tuloksen luonnoksena D1-tietokantaan.
   Kiwi ja Ryanair eivät palauta tuloksia, komentorivi kokeilee valinnaista
   Playwright-varahakua: Skyscanner, Momondo ja KAYAK.
 - Näyttää hinnan, lähtöajan, keston, vaihtojen määrän, lentoyhtiöt ja lentonumerot.
+  JSON-tuloksessa myös saapumisaika sisältää päivämäärän.
 - Muodostaa yhdensuuntaisille vaihtoehdoille suoran varauslinkin Google Flightsin
   varaussivulle, kun lentonumerot ja päivämäärät saadaan (Google- ja
   Kiwi-varahaku). Linkki säilyttää haun matkustajamäärän ja matkustusluokan.
@@ -74,9 +75,10 @@ python hae_lennot.py HEL BCN 2027-02-10
 
 Työkalu tarkistaa ennen hakua, että lentokenttäkoodit ovat kolmen kirjaimen
 IATA-koodeja (isot ja pienet kirjaimet sekä ympärillä olevat välilyönnit hyväksytään),
-päivämäärät ovat kelvollisia ja muodossa `YYYY-MM-DD`, paluupäivä ei ole ennen
-lähtöpäivää ja aikuisia on 1–9. Virheellinen syöte antaa selkeän virheilmoituksen
-eikä käynnistä hakua.
+päivämäärät ovat kelvollisia ja muodossa `YYYY-MM-DD`, lähtöpäivä ei ole mennyt,
+lähtö- ja kohdekenttä eivät ole samat, paluupäivä ei ole ennen lähtöpäivää ja
+aikuisia on 1–9. Virheellinen syöte antaa selkeän virheilmoituksen eikä käynnistä
+hakua.
 
 ### Esimerkkejä
 
@@ -99,8 +101,8 @@ Oikea ajo 27.12.2026 reitille HEL–BCN (2027-02-10) palautti Kiwi-varahaun kaut
 ```text
 30 vaihtoehtoa, halvin 71 EUR
 
-     71 EUR  2027-02-10 21:45   740 min  1 vaihtoa  Ryanair/Wizz Air UK  FR 9144, W9 5361
-     85 EUR  2027-02-10 21:45  1490 min  1 vaihtoa  Ryanair/easyJet  FR 9144, U2 8059
+     71 EUR  2027-02-10 21:45   740 min  1 vaihto  Ryanair/Wizz Air UK  FR 9144, W9 5361
+     85 EUR  2027-02-10 21:45  1490 min  1 vaihto  Ryanair/easyJet  FR 9144, U2 8059
     ...
 
 Varauslinkki (halvin): https://www.google.com/travel/flights/booking?tfs=...
@@ -116,7 +118,7 @@ JSON-tulosteessa jokaisella vaihtoehdolla on nämä kentät:
   "valuutta": "EUR",
   "lennot_yht": "Ryanair/Wizz Air UK",
   "lahto": "2027-02-10 21:45",
-  "saapuminen": "09:05",
+  "saapuminen": "2027-02-11 09:05",
   "kesto_min": 740,
   "vaihdot": 1,
   "co2_g": null,
@@ -125,6 +127,9 @@ JSON-tulosteessa jokaisella vaihtoehdolla on nämä kentät:
 }
 ```
 
+- `lahto` ja `saapuminen` ovat paikallista aikaa muodossa `YYYY-MM-DD HH:MM`.
+  `saapuminen` sisältää saapumispäivän, joten yölennot näkyvät seuraavan päivän
+  päivämäärällä.
 - `lennot` sisältää jokaisen lennon numeron muodossa `yhtiö numero`.
 - `varauslinkki` on suora linkki varaussivulle. Se muodostetaan vain yhdensuuntaisille
   hauille, koska menopaluun paluulentoja ei ole hakutuloksessa. Linkki säilyttää
@@ -155,9 +160,24 @@ kentät kuin komentorivin JSON, mukaan lukien `lennot` ja `varauslinkki`). Jos G
 haku epäonnistuu tai palauttaa tyhjän tuloksen, worker kokeilee Kiwi-varahakua ja sen
 jälkeen Ryanair-varahakua ennen virheen tallentamista. Myös tyhjä Kiwi- tai
 Ryanair-tulos siirtää seuraavaan varahakuun. Jos kaikki haut epäonnistuvat, tallennettu
-`status` ja virheviesti ovat Googlen haun mukaiset. Worker tarkistaa reitin syötteet
-samalla tavalla kuin komentorivi. Worker ei käytä Playwright-varahakua eikä tarvitse
-`selain_haku.py`-tiedostoa.
+`status` ja päävirheviesti ovat Googlen haun mukaiset. `result_json` sisältää lisäksi
+`vaiheet`-listan, johon on kirjattu jokaisen kokeillun vaiheen (`google`, `kiwi`,
+`ryanair`) virhekoodi ja viesti tai nollatulos:
+
+```json
+{
+  "virhe": "rakenne",
+  "viesti": "Google palautti tyhjän sovelluskuoren ilman lentorivejä.",
+  "vaiheet": [
+    {"lahde": "google", "koodi": "rakenne", "viesti": "Google palautti tyhjän sovelluskuoren ilman lentorivejä."},
+    {"lahde": "kiwi", "koodi": "tuntematon", "viesti": "Kiwi-varahaku epäonnistui (HTTP 500)."},
+    {"lahde": "ryanair", "tulos": 0}
+  ]
+}
+```
+
+Worker tarkistaa reitin syötteet samalla tavalla kuin komentorivi. Worker ei käytä
+Playwright-varahakua eikä tarvitse `selain_haku.py`-tiedostoa.
 
 Workerin Kiwi-varahaku on testattu oikeassa Cloudflare-ympäristössä 24.12.2026
 väliaikaisella tilillä reitillä HEL–BCN 2027-02-10. Kun Googlen haku epäonnistui,
@@ -220,7 +240,8 @@ curl "http://127.0.0.1:8787/cdn-cgi/handler/scheduled?cron=0+6+*+*+*"
   lopuksi valinnaista Playwright-varahakua. Varahaut palauttavat samat kentät ja
   tukevat vain economy-luokkaa. Kiwi muodostaa varauslinkin yhdensuuntaisille
   lennoille; Ryanair- ja selainvarahaku eivät muodosta sitä. CO2-tieto (`co2_g`) on
-  varahauissa `null`. Jos kaikki haut epäonnistuvat, virhe on Googlen haun virhe.
+  varahauissa `null`. Jos kaikki haut epäonnistuvat, päävirhe on Googlen haun virhe ja
+  `result_json`-kentän `vaiheet`-lista kertoo kaikkien vaiheiden virheet.
 - **Käyttöehdot.** Googlen ja Kiwi.comin sivujen automaattinen skreidaus on niiden
   käyttöehtojen vastaista. Käytä työkalua henkilökohtaisesti ja harvakseltaan, älä
   suurtehoisesti.
@@ -236,8 +257,9 @@ curl "http://127.0.0.1:8787/cdn-cgi/handler/scheduled?cron=0+6+*+*+*"
   hakee tulokset Skyscannerista, Momondosta ja KAYAKista. Se tukee vain yhdensuuntaisia
   lentoja, economy-luokkaa ja yhtä aikuista. `max_stops` suodattaa tulokset myös
   selainhaussa. `lennot` on tyhjä lista eikä `varauslinkki`-linkkiä muodosteta, koska
-  sivun tekstistä ei saada lentonumeroita. `co2_g` on `null`. `lennot_yht` voi olla
-  tyhjä omatoimivaihtokortissa. KAYAK näyttää hinnan sivun omassa valuutassa
+  sivun tekstistä ei saada lentonumeroita. `saapuminen` sisältää päivämäärän, joka
+  lasketaan kortin päiväsiirtymästä (`+1`) tai kellonaikojen perusteella. `co2_g` on
+  `null`. `lennot_yht` voi olla tyhjä omatoimivaihtokortissa. KAYAK näyttää hinnan sivun omassa valuutassa
   (esimerkiksi USD); `valuutta`-kenttä kertoo todellisen valuutan. Selainvarahaku on
   hidas (noin 10–20 sekuntia palvelua kohden). Skyscanner voi estää datakeskus-IP:n
   captchalla, vaikka Momondo ja KAYAK toimivat. Cloudflare Worker ei käytä tätä
