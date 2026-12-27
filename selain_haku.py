@@ -132,6 +132,12 @@ def _skyscanner_yhtio(rivit: list[str]) -> str:
             break
         if rivi.startswith("Lentoyhtiön"):
             continue
+        if (
+            rivi.lower() in _EI_LENTOYHTIO
+            or _EI_ALKU.match(rivi)
+            or _FAARALUOKKA.match(rivi)
+        ):
+            continue
         yhtiö = _lentoyhtio_norm(rivi.split("•")[0])
         if yhtiö:
             return yhtiö
