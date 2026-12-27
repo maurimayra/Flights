@@ -119,6 +119,10 @@ class HaeVarahakuTest(unittest.TestCase):
                 h.hae("HEL", "BCN", "2027-02-10", kayta_selain=False)
         self.assertFalse(selain.called)
 
+    def test_selain_ohitetaan_ilman_playwrightia(self):
+        with patch.object(h.importlib.util, "find_spec", return_value=None):
+            self.assertEqual(h._hae_selain("HEL", "BCN", "2027-02-10"), [])
+
     def test_muu_luokka_ei_kokeile_varahakuja(self):
         with (
             patch.object(h, "_hae_html_sync", side_effect=h.EstoVirhe("Google esti")),
@@ -312,6 +316,13 @@ class WorkerVarahakuTest(unittest.TestCase):
         )
         self.assertEqual(tulos_lista, [self.TULOS])
         self.assertEqual(kutsut, ["kiwi"])
+
+    def test_http_401_ja_451_ovat_esto(self):
+        for status in (401, 451):
+            with self.subTest(status=status):
+                with self.assertRaises(worker.EstoVirhe) as ctx:
+                    self._aja(status=status, kiwi=[], ryanair=[])
+                self.assertIn(str(status), str(ctx.exception))
 
     def test_virheellinen_reitti_antaa_syotevirheen_ilman_verkkoa(self):
         rivi = dict(self.RIVI, origin="XX")
