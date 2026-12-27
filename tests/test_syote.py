@@ -44,14 +44,44 @@ class SyoteTest(unittest.TestCase):
             h.rakenna_params("HEL", "BCN", "2027-02-10", paluu="2027-02-09")
 
     def test_tuntematon_luokka(self):
-        with self.assertRaises(h.SyoteVirhe):
-            h.rakenna_params("HEL", "BCN", "2027-02-10", luotto="premium")
+        for huono in ("premium", ["economy"], 1):
+            with self.subTest(huono=huono):
+                with self.assertRaises(h.SyoteVirhe):
+                    h.rakenna_params("HEL", "BCN", "2027-02-10", luotto=huono)
 
     def test_aikuisten_maara(self):
-        for huono in (0, -1, True, "2", 1.5):
+        for huono in (0, -1, True, "2", 1.5, 10, 99):
             with self.subTest(huono=huono):
                 with self.assertRaises(h.SyoteVirhe):
                     h.rakenna_params("HEL", "BCN", "2027-02-10", aikuisia=huono)
+        # Kilpailija sallii ysittaisten ryhman.
+        self.assertTrue(
+            h.rakenna_params("HEL", "BCN", "2027-02-10", aikuisia=9)["tfs"]
+        )
+
+    def test_kenttakoodien_valilyonnit_ja_kirjainkoko_normalisoidaan(self):
+        self.assertEqual(
+            h.rakenna_params("HEL", "BCN", "2027-02-10"),
+            h.rakenna_params(" hel ", " bcn ", "2027-02-10"),
+        )
+        self.assertEqual(
+            h.rakenna_kiwi_haku("HEL", "BCN", "2027-02-10"),
+            h.rakenna_kiwi_haku(" hel ", " bcn ", "2027-02-10"),
+        )
+        self.assertEqual(
+            h.rakenna_ryanair_haku("HEL", "BCN", "2027-02-10"),
+            h.rakenna_ryanair_haku(" hel ", " bcn ", "2027-02-10"),
+        )
+
+    def test_puuttuva_lahtopaiva_on_syotevirhe(self):
+        with self.assertRaises(h.SyoteVirhe):
+            h.rakenna_params("HEL", "BCN", None)
+        with self.assertRaises(h.SyoteVirhe):
+            h.rakenna_params("HEL", "BCN", None, paluu="2027-02-17")
+        with self.assertRaises(h.SyoteVirhe):
+            h.rakenna_kiwi_haku("HEL", "BCN", None)
+        with self.assertRaises(h.SyoteVirhe):
+            h.rakenna_ryanair_haku("HEL", "BCN", None)
 
     def test_valilaskujen_maara(self):
         for huono in (-1, True, "1", 1.5):
