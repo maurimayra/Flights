@@ -16,6 +16,20 @@ import sys
 import time
 from urllib.parse import urlencode
 
+from tulokset import (
+    _aika_pvm_sta,
+    _haettuaika,
+    _kiwi_jalka,
+    _lentojalka,
+    _menopaluun_jako,
+    _pvm_muoto,
+    hinnan_ika_min,
+    merkitse_julkaisukelpoisuus,
+    parsii_kiwi,
+    parsii_ryanair,
+    utc_aikaleima,
+)
+
 # Google nayttaa consent-sivun ilman evasteita.
 CONSENT_COOKIES = {
     "CONSENT": "YES+cb.20240101-00-p0.en+FX+000",
@@ -334,12 +348,6 @@ def _parse_aika(arvo) -> tuple[int, int]:
     return (täyte[0] or 0, täyte[1] or 0)
 
 
-def _pvm_muoto(pvm) -> str | None:
-    if not pvm or len(pvm) < 3 or any(x is None for x in pvm[:3]):
-        return None
-    return f"{pvm[0]:04d}-{pvm[1]:02d}-{pvm[2]:02d}"
-
-
 def _syy_tyhjasta(html: str) -> HakuVirhe:
     """Paattele, miksi vastauksessa ei ole hakutuloksia (esto, rate limit tai rakenne)."""
     ala = html.lower()
@@ -364,15 +372,25 @@ def parsii(
     yhdensuunta: bool = True,
     aikuisia: int = 1,
     luotto: str = "economy",
+    *,
+    lahto: str | None = None,
+    kohde: str | None = None,
+    haettu: str | None = None,
 ) -> list[dict]:
     """Poimi hinnat Google Flightsin HTML-vastauksen ds:1-scriptistä (JSON).
 
     Lisää jokaiseen vaihtoehtoon:
       - lennot: lentonumerot, esim. ["BT 123", "BT 456"]
       - varauslinkki: suora linkki varaussivulle (vain yhdensuuntaiselle haulle)
+      - lahde, haettu, hinnan_ika_min, omatoimivaihto
+      - osat: jokaisen jalan kentät ja ajat erikseen
+      - menopaluu: meno- ja paluuosat erikseen (vain menopaluulle)
+      - julkaisukelpoinen ja puutteet
 
     Nostaa tyypitetyn virheen: EstoVirhe, RateLimitVirhe tai RakenneVirhe.
     """
+    haettu_iso = _haettuaika(haettu)
+    ika_min = hinnan_ika_min(haettu_iso)
     osuma = _SCRIPT_HAKU.search(html)
     if osuma is None:
         raise _syy_tyhjasta(html)
@@ -446,6 +464,18 @@ def parsii(
                 )
             if not osat:
                 continue
+            jalat = [
+                _lentojalka(
+                    o["lahto_koodi"],
+                    o["kohde_koodi"],
+                    _aika_pvm_sta(o["lahto_pvm"], o["lahto_aika"]),
+                    _aika_pvm_sta(o["saapumis_pvm"], o["saapuminen_aika"]),
+                    o["kesto"],
+                    o["lentoyhtio"],
+                    o["lentonumero"],
+                )
+                for o in osat
+            ]
 
             extras = flight[22] if len(flight) > 22 else None
             if isinstance(extras, list) and len(extras) > 7:
@@ -469,57 +499,75 @@ def parsii(
 
             varauslinkki = None
             if yhdensuunta:
-                jalat = [
+                varaus_jalat = [
                     {"lahto": o["lahto_koodi"], "kohde": o["kohde_koodi"], "pvm": _pvm_muoto(o["lahto_pvm"]),
                      "lentoyhtio": o["lentoyhtio"], "lentonumero": o["lentonumero"]}
                     for o in osat
                 ]
-                if all(j["lahto"] and j["kohde"] and j["pvm"] and j["lentoyhtio"] and j["lentonumero"] for j in jalat):
+                if all(j["lahto"] and j["kohde"] and j["pvm"] and j["lentoyhtio"] and j["lentonumero"] for j in varaus_jalat):
                     varauslinkki = rakenna_varauslinkki(
-                        jalat,
+                        varaus_jalat,
                         valuutta=valuutta,
                         kieli=kieli,
                         aikuisia=aikuisia,
                         luotto=luotto,
                     )
 
+            menopaluu = None
+            vaihdot = len(jalat) - 1
+            if not yhdensuunta:
+                jako = _menopaluun_jako(jalat, kohde)
+                if jako is not None:
+                    meno = jalat[:jako]
+                    paluu_jalat = jalat[jako:]
+                    menopaluu = {"meno": meno, "paluu": paluu_jalat}
+                    vaihdot = max(len(meno) - 1, len(paluu_jalat) - 1)
+            if yhdensuunta:
+                omatoimivaihto = False if len(jalat) == 1 else None
+            elif menopaluu is not None:
+                omatoimivaihto = (
+                    False
+                    if len(menopaluu["meno"]) == 1 and len(menopaluu["paluu"]) == 1
+                    else None
+                )
+            else:
+                omatoimivaihto = None
+            lahto_koodi = jalat[0]["lahto_koodi"] if jalat else ""
+            if menopaluu is not None:
+                kohde_koodi = menopaluu["meno"][-1]["kohde_koodi"]
+            else:
+                kohde_koodi = jalat[-1]["kohde_koodi"] if jalat else ""
+
             tulos.append(
-                {
-                    "hinta": price,
-                    "valuutta": valuutta,
-                    "lennot_yht": "/".join(str(a) for a in airlines if a),
-                    "lahto": f"{pvm_teksti} {aika[0]:02d}:{aika[1]:02d}".strip(),
-                    "saapuminen": f"{tulo_pvm_teksti} {tulo_aika[0]:02d}:{tulo_aika[1]:02d}",
-                    "kesto_min": eka["kesto"],
-                    "vaihdot": len(osat) - 1,
-                    "co2_g": carbon,
-                    "lennot": lennot,
-                    "varauslinkki": varauslinkki,
-                }
+                merkitse_julkaisukelpoisuus(
+                    {
+                        "hinta": price,
+                        "valuutta": valuutta,
+                        "lennot_yht": "/".join(str(a) for a in airlines if a),
+                        "lahto": f"{pvm_teksti} {aika[0]:02d}:{aika[1]:02d}".strip(),
+                        "saapuminen": f"{tulo_pvm_teksti} {tulo_aika[0]:02d}:{tulo_aika[1]:02d}",
+                        "kesto_min": eka["kesto"],
+                        "vaihdot": vaihdot,
+                        "co2_g": carbon,
+                        "lennot": lennot,
+                        "varauslinkki": varauslinkki,
+                        "lahde": "google",
+                        "haettu": haettu_iso,
+                        "hinnan_ika_min": ika_min,
+                        "omatoimivaihto": omatoimivaihto,
+                        "lahto_koodi": lahto_koodi,
+                        "kohde_koodi": kohde_koodi,
+                        "osat": jalat,
+                        "menopaluu": menopaluu,
+                    },
+                    vaadi_paluu=not yhdensuunta,
+                )
             )
         except (IndexError, KeyError, TypeError, ValueError):
             continue
     if rivit and not tulos:
         raise RakenneVirhe("Google-tulosten rakenne ei vastannut odotettua muotoa.")
     return tulos
-
-
-def _kiwi_segmentit(sector) -> list[dict]:
-    if not isinstance(sector, dict):
-        return []
-    return [
-        x.get("segment") or {}
-        for x in (sector.get("sectorSegments") or [])
-        if isinstance(x, dict)
-    ]
-
-
-def _kiwi_hinta(it: dict):
-    try:
-        amount = float(it["price"]["amount"])
-    except (KeyError, TypeError, ValueError):
-        return None
-    return int(amount) if amount.is_integer() else amount
 
 
 def rakenna_kiwi_haku(
@@ -575,129 +623,6 @@ def rakenna_kiwi_haku(
     }
 
 
-def parsii_kiwi(
-    vastaus,
-    valuutta: str = "EUR",
-    kieli: str = "fi",
-    yhdensuunta: bool = True,
-    aikuisia: int = 1,
-    luotto: str = "economy",
-) -> list[dict]:
-    """Muunna Kiwi.comin GraphQL-vastaus samaan muotoon kuin Google-tulokset."""
-    if isinstance(vastaus, str):
-        try:
-            vastaus = json.loads(vastaus)
-        except ValueError:
-            raise RakenneVirhe("Kiwi-varahaku palautti virheellisen vastauksen.") from None
-    if not isinstance(vastaus, dict):
-        raise RakenneVirhe("Kiwi-varahaku palautti virheellisen vastauksen.")
-
-    virheet = vastaus.get("errors")
-    if virheet:
-        eka = virheet[0]
-        viesti = eka.get("message") if isinstance(eka, dict) else eka
-        raise RakenneVirhe(f"Kiwi-varahaku palautti virheen: {viesti}")
-
-    avain = "onewayItineraries" if yhdensuunta else "returnItineraries"
-    osio = (vastaus.get("data") or {}).get(avain) or {}
-    if osio.get("__typename") != "Itineraries":
-        viesti = osio.get("error") or "tuntematon virhe"
-        raise RakenneVirhe(f"Kiwi-varahaku epäonnistui: {viesti}")
-
-    tulos = []
-    for it in osio.get("itineraries") or []:
-        if not isinstance(it, dict):
-            continue
-        hinta = _kiwi_hinta(it)
-        if hinta is None:
-            continue
-
-        if yhdensuunta:
-            osat = _kiwi_segmentit(it.get("sector"))
-            if not osat:
-                continue
-            tulo_osa = osat[-1]
-        else:
-            ulos = _kiwi_segmentit(it.get("outbound"))
-            paluu_osat = _kiwi_segmentit(it.get("inbound"))
-            if not ulos or not paluu_osat:
-                continue
-            osat = ulos + paluu_osat
-            tulo_osa = paluu_osat[-1]
-
-        alku_lähde = osat[0].get("source") or {}
-        loppu_kohde = tulo_osa.get("destination") or {}
-        alku_aika = str(alku_lähde.get("localTime") or "")
-        tulo_aika = str(loppu_kohde.get("localTime") or "")
-        if len(alku_aika) < 16 or len(tulo_aika) < 16:
-            continue
-
-        nimet: list[str] = []
-        numerot: list[str] = []
-        jalat: list[dict] = []
-        for s in osat:
-            carrier = s.get("carrier") or {}
-            yhtiö = str(carrier.get("code") or "")
-            nimi = str(carrier.get("name") or yhtiö)
-            numero = str(s.get("code") or "")
-            if nimi:
-                nimet.append(nimi)
-            if yhtiö or numero:
-                numerot.append(f"{yhtiö} {numero}".strip())
-            src = s.get("source") or {}
-            dst = s.get("destination") or {}
-            src_st = src.get("station") or {}
-            dst_st = dst.get("station") or {}
-            aika = str(src.get("localTime") or "")
-            jalat.append(
-                {
-                    "lahto": src_st.get("code") or "",
-                    "kohde": dst_st.get("code") or "",
-                    "pvm": aika[:10],
-                    "lentoyhtio": yhtiö,
-                    "lentonumero": numero,
-                }
-            )
-
-        varauslinkki = None
-        if yhdensuunta and all(j["lahto"] and j["kohde"] and j["pvm"] and j["lentoyhtio"] and j["lentonumero"] for j in jalat):
-            try:
-                varauslinkki = rakenna_varauslinkki(
-                    jalat,
-                    valuutta=valuutta,
-                    kieli=kieli,
-                    aikuisia=aikuisia,
-                    luotto=luotto,
-                )
-            except ValueError:
-                varauslinkki = None
-
-        try:
-            kesto_min = int(round(float(it.get("duration") or 0) / 60))
-        except (TypeError, ValueError):
-            kesto_min = 0
-        if yhdensuunta:
-            vaihdot = len(osat) - 1
-        else:
-            vaihdot = max(len(ulos) - 1, len(paluu_osat) - 1)
-
-        tulos.append(
-            {
-                "hinta": hinta,
-                "valuutta": valuutta,
-                "lennot_yht": "/".join(dict.fromkeys(nimet)),
-                "lahto": f"{alku_aika[:10]} {alku_aika[11:16]}",
-                "saapuminen": f"{tulo_aika[:10]} {tulo_aika[11:16]}",
-                "kesto_min": kesto_min,
-                "vaihdot": vaihdot,
-                "co2_g": None,
-                "lennot": numerot,
-                "varauslinkki": varauslinkki,
-            }
-        )
-    return tulos
-
-
 def rakenna_ryanair_haku(
     lahto: str,
     kohde: str,
@@ -714,76 +639,6 @@ def rakenna_ryanair_haku(
         "currency": valuutta.upper(),
         "limit": "50",
     }
-
-
-def parsii_ryanair(
-    vastaus,
-    valuutta: str = "EUR",
-    kieli: str = "fi",
-    yhdensuunta: bool = True,
-) -> list[dict]:
-    """Muunna Ryanairin farfnd-vastaus samaan muotoon kuin Google-tulokset."""
-    from datetime import datetime
-
-    if isinstance(vastaus, str):
-        try:
-            vastaus = json.loads(vastaus)
-        except ValueError:
-            raise RakenneVirhe("Ryanair palautti virheellisen vastauksen.") from None
-    if not isinstance(vastaus, dict):
-        raise RakenneVirhe("Ryanair palautti virheellisen vastauksen.")
-
-    tulos = []
-    for rivi in vastaus.get("fares") or []:
-        if not isinstance(rivi, dict):
-            continue
-        out = rivi.get("outbound")
-        if not isinstance(out, dict):
-            continue
-        hinta_raaka = (out.get("price") or {}).get("value")
-        try:
-            hinta = float(hinta_raaka)
-        except (TypeError, ValueError):
-            continue
-        if hinta.is_integer():
-            hinta = int(hinta)
-        lahtoaika = str(out.get("departureDate") or "")
-        saapumisaika = str(out.get("arrivalDate") or "")
-        if len(lahtoaika) < 16 or len(saapumisaika) < 16:
-            continue
-        try:
-            kesto_min = int(
-                round(
-                    (
-                        datetime.fromisoformat(saapumisaika)
-                        - datetime.fromisoformat(lahtoaika)
-                    ).total_seconds()
-                    / 60
-                )
-            )
-        except ValueError:
-            kesto_min = 0
-
-        lento_nro = str(out.get("flightNumber") or "")
-        numerot = []
-        if lento_nro:
-            numerot.append(f"{lento_nro[:2]} {lento_nro[2:]}".strip())
-
-        tulos.append(
-            {
-                "hinta": hinta,
-                "valuutta": valuutta,
-                "lennot_yht": "Ryanair",
-                "lahto": f"{lahtoaika[:10]} {lahtoaika[11:16]}",
-                "saapuminen": f"{saapumisaika[:10]} {saapumisaika[11:16]}",
-                "kesto_min": kesto_min,
-                "vaihdot": 0,
-                "co2_g": None,
-                "lennot": numerot,
-                "varauslinkki": None,
-            }
-        )
-    return tulos
 
 
 def hae_ryanair(
@@ -978,7 +833,14 @@ def hae(
     try:
         html = _hae_html_sync(params)
         google_tulos = parsii(
-            html, valuutta, kieli, paluu is None, aikuisia, luotto
+            html,
+            valuutta,
+            kieli,
+            paluu is None,
+            aikuisia,
+            luotto,
+            lahto=lahto,
+            kohde=kohde,
         )
         if google_tulos:
             return google_tulos
