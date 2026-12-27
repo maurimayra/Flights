@@ -85,8 +85,8 @@ def rakenna_kayak_url(lahto: str, kohde: str, pvm: str, valuutta: str = "EUR") -
 
 def _hinta_tekstista(teksti: str, valuutta: str = "EUR") -> tuple[float | int | None, str]:
     """Poimi viimeinen hinta ja paattele valuutta merkin perusteella."""
-    eurot = re.findall(r"(\\d[\\d \\u00a0.,]*?)[ \\u00a0]*€", teksti)
-    dollarit = re.findall(r"\\$[ \\u00a0]*(\\d[\\d.,]*)", teksti)
+    eurot = re.findall(r"(\d[\d \u00a0.,]*?)[ \u00a0]*€", teksti)
+    dollarit = re.findall(r"\$[ \u00a0]*(\d[\d.,]*)", teksti)
     if eurot:
         raaka = eurot[-1]
         loytyi = "EUR"
@@ -97,7 +97,7 @@ def _hinta_tekstista(teksti: str, valuutta: str = "EUR") -> tuple[float | int | 
         return None, valuutta.upper()
     puhdas = raaka.replace("\u00a0", "").replace(" ", "")
     # Tuhaterottimet (esim. "1,027" tai "1.234") pois, desimaalipilkku pisteeksi.
-    puhdas = re.sub(r"(?<=\\d)[.,](?=\\d{3}(?:[.,]|$))", "", puhdas).replace(",", ".")
+    puhdas = re.sub(r"(?<=\d)[.,](?=\d{3}(?:[.,]|$))", "", puhdas).replace(",", ".")
     try:
         arvo = float(puhdas)
     except ValueError:
@@ -136,8 +136,8 @@ def _paivasiirtyma(
 
 
 def _lentoyhtio_norm(arvo: str) -> str:
-    arvo = arvo.strip(" \\t\\n–-")
-    arvo = re.sub(r"\\s+", " ", arvo)
+    arvo = arvo.strip(" \t\n–-")
+    arvo = re.sub(r"\s+", " ", arvo)
     arvo = arvo.replace(" ja ", "/").replace(", ", "/").replace(" / ", "/")
     return arvo.strip("/")
 
@@ -176,7 +176,7 @@ def parsii_skyscanner(tekstit: list[str], pvm: str, valuutta: str = "EUR") -> li
         if hinta is None:
             continue
 
-        ajat = re.findall(r"klo\\s*(\\d{1,2})[.:](\\d{2})(?:\\s*\\+(\\d+))?", teksti)
+        ajat = re.findall(r"klo\s*(\d{1,2})[.:](\d{2})(?:\s*\+(\d+))?", teksti)
         if len(ajat) < 2:
             continue
         lahto_t, lahto_m = _aika(ajat[0][0], ajat[0][1], None)
@@ -188,8 +188,8 @@ def parsii_skyscanner(tekstit: list[str], pvm: str, valuutta: str = "EUR") -> li
 
         kesto_min = 0
         kesto = re.search(
-            r"kestää\\s+(?:(\\d+)\\s*tunti(?:a)?(?:\\s+(?:ja\\s+)?(\\d+)\\s*min(?:uuttia)?)?"
-            r"|(\\d+)\\s*min(?:uuttia)?)",
+            r"kestää\s+(?:(\d+)\s*tunti(?:a)?(?:\s+(?:ja\s+)?(\d+)\s*min(?:uuttia)?)?"
+            r"|(\d+)\s*min(?:uuttia)?)",
             teksti,
         )
         if kesto:
@@ -199,7 +199,7 @@ def parsii_skyscanner(tekstit: list[str], pvm: str, valuutta: str = "EUR") -> li
                 kesto_min = int(kesto.group(1)) * 60 + int(kesto.group(2) or 0)
         else:
             for rivi in teksti.splitlines():
-                osuma = re.match(r"^\\s*(\\d+)\\s*t(?:\\s+(\\d+)\\s*min)?\\s*$", rivi)
+                osuma = re.match(r"^\s*(\d+)\s*t(?:\s+(\d+)\s*min)?\s*$", rivi)
                 if osuma:
                     kesto_min = int(osuma.group(1)) * 60 + int(osuma.group(2) or 0)
                     break
@@ -207,7 +207,7 @@ def parsii_skyscanner(tekstit: list[str], pvm: str, valuutta: str = "EUR") -> li
         vaihdot = None
         for rivi in teksti.splitlines():
             rivi = rivi.strip()
-            osuma = re.match(r"^(\\d+)\\s+vaihto[ao]?$", rivi)
+            osuma = re.match(r"^(\d+)\s+vaihto[ao]?$", rivi)
             if osuma:
                 vaihdot = int(osuma.group(1))
                 break
@@ -217,10 +217,10 @@ def parsii_skyscanner(tekstit: list[str], pvm: str, valuutta: str = "EUR") -> li
         if vaihdot is None:
             if "Suora lento" in teksti:
                 vaihdot = 0
-            elif re.search(r"\\byksi\\s+pysähdys", teksti):
+            elif re.search(r"\byksi\s+pysähdys", teksti):
                 vaihdot = 1
             else:
-                osuma = re.search(r"(\\d+)\\s+pysähd", teksti)
+                osuma = re.search(r"(\d+)\s+pysähd", teksti)
                 vaihdot = int(osuma.group(1)) if osuma else 0
 
         rivit = [r.strip() for r in teksti.splitlines() if r.strip()]
@@ -273,7 +273,7 @@ def _lentoyhtio_kortista(rivit: list[str]) -> str:
             # Välilaskukenttä on vaihtoa edeltävän rivin yhteydessä tai ennen
             # välilaskun kuvausta. Lentoyhtiö (esim. KLM) on ennen "1 stop" -riviä.
             if re.search(
-                r"\\b(?:välilasku\\w*|stop\\w*|pysähdy\\w*|layover)\\b",
+                r"\b(?:välilasku\w*|stop\w*|pysähdy\w*|layover)\b",
                 edell,
                 re.IGNORECASE,
             ) or re.search(r"layover|välilasku", seuraava, re.IGNORECASE):
@@ -305,7 +305,7 @@ def _lentoyhtio_kortista(rivit: list[str]) -> str:
             continue
         if re.fullmatch(r"[A-Z]{3}-[A-Z]{3}", rivi):
             continue
-        if re.fullmatch(r"[A-Za-zÅÄÖåäö][\\w .,&'’()\\-/]+", rivi):
+        if re.fullmatch(r"[A-Za-zÅÄÖåäö][\w .,&'’()\-/]+", rivi):
             if not re.search(r"[a-zäöüåé]", rivi):
                 continue
             kirjavat.append(_lentoyhtio_norm(rivi))
@@ -339,8 +339,8 @@ def parsii_kayak_perhe(tekstit: list[str], pvm: str, valuutta: str = "EUR") -> l
             continue
 
         aika_osuma = re.search(
-            r"(\\d{1,2})[:.](\\d{2})\\s*(am|pm)?\\s*[–\\-—]\\s*"
-            r"(\\d{1,2})[:.](\\d{2})\\s*(am|pm)?(?:\\s*\\+(\\d+))?",
+            r"(\d{1,2})[:.](\d{2})\s*(am|pm)?\s*[–\-—]\s*"
+            r"(\d{1,2})[:.](\d{2})\s*(am|pm)?(?:\s*\+(\d+))?",
             teksti,
             re.IGNORECASE,
         )
@@ -363,14 +363,14 @@ def parsii_kayak_perhe(tekstit: list[str], pvm: str, valuutta: str = "EUR") -> l
         kestot: list[int] = []
         for rivi in rivit:
             osuma = re.match(
-                r"^(\\d+)\\s*(?:h|t)\\s*(?:(\\d+)\\s*m(?:in)?)?$", rivi, re.IGNORECASE
+                r"^(\d+)\s*(?:h|t)\s*(?:(\d+)\s*m(?:in)?)?$", rivi, re.IGNORECASE
             )
             if osuma:
                 kestot.append(int(osuma.group(1)) * 60 + int(osuma.group(2) or 0))
         if kestot:
             kesto_min = max(kestot)
         else:
-            osuma = re.search(r"(\\d+)\\s*(?:h|t)\\s*(?:(\\d+)\\s*m)?", teksti)
+            osuma = re.search(r"(\d+)\s*(?:h|t)\s*(?:(\d+)\s*m)?", teksti)
             if osuma:
                 kesto_min = int(osuma.group(1)) * 60 + int(osuma.group(2) or 0)
 
@@ -378,7 +378,7 @@ def parsii_kayak_perhe(tekstit: list[str], pvm: str, valuutta: str = "EUR") -> l
         loytyi_vaihdot = False
         for rivi in rivit:
             osuma = re.match(
-                r"^(\\d+)\\s+(?:välilasku\\w*|stop\\w*|pysähdy\\w*)$", rivi, re.IGNORECASE
+                r"^(\d+)\s+(?:välilasku\w*|stop\w*|pysähdy\w*)$", rivi, re.IGNORECASE
             )
             if osuma:
                 vaihdot = int(osuma.group(1))
@@ -390,7 +390,7 @@ def parsii_kayak_perhe(tekstit: list[str], pvm: str, valuutta: str = "EUR") -> l
                 break
         if not loytyi_vaihdot:
             osuma = re.search(
-                r"\\b(\\d+)\\s+(?:välilasku\\w*|stop\\w*|pysähdy\\w*)", teksti, re.IGNORECASE
+                r"\b(\d+)\s+(?:välilasku\w*|stop\w*|pysähdy\w*)", teksti, re.IGNORECASE
             )
             if osuma:
                 vaihdot = int(osuma.group(1))
