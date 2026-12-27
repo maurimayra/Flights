@@ -121,6 +121,18 @@ def _tauko(virhe: Exception, yritys: int) -> int:
     return 5 * (yritys + 1)
 
 
+def _vaihe_virhe(lahde: str, virhe: Exception) -> dict:
+    return {
+        "lahde": lahde,
+        "koodi": getattr(virhe, "koodi", "tuntematon"),
+        "viesti": str(virhe),
+    }
+
+
+def _vaihe_tyhja(lahde: str) -> dict:
+    return {"lahde": lahde, "tulos": 0}
+
+
 async def hae_reitti(rivi: dict) -> list[dict]:
     """Hae yhden reitin hinnat Google Flightsista (async-fetch workerissa).
 
@@ -191,11 +203,14 @@ async def hae_reitti(rivi: dict) -> list[dict]:
         if yritys < YRITYKSET - 1:
             await asyncio.sleep(_tauko(viimeisin, yritys))
 
+    vaiheet: list[dict] = []
     if viimeisin is not None:
+        vaiheet.append(_vaihe_virhe("google", viimeisin))
         try:
             lennot = await hae_kiwi_worker(rivi)
         except Exception as kiwi_virhe:  # noqa: BLE001
             print(f"Haku {nimi}: Kiwi-varahaku epäonnistui: {kiwi_virhe}")
+            vaiheet.append(_vaihe_virhe("kiwi", kiwi_virhe))
         else:
             if lennot:
                 print(
@@ -205,10 +220,12 @@ async def hae_reitti(rivi: dict) -> list[dict]:
                 )
                 return lennot
             print(f"Haku {nimi}: Kiwi-varahaku palautti 0 vaihtoehtoa")
+            vaiheet.append(_vaihe_tyhja("kiwi"))
         try:
             lennot = await hae_ryanair_worker(rivi)
         except Exception as ryanair_virhe:  # noqa: BLE001
             print(f"Haku {nimi}: Ryanair-varahaku epäonnistui: {ryanair_virhe}")
+            vaiheet.append(_vaihe_virhe("ryanair", ryanair_virhe))
         else:
             if lennot:
                 print(
@@ -218,9 +235,14 @@ async def hae_reitti(rivi: dict) -> list[dict]:
                 )
                 return lennot
             print(f"Haku {nimi}: Ryanair-varahaku palautti 0 vaihtoehtoa")
+            vaiheet.append(_vaihe_tyhja("ryanair"))
 
     if viimeisin is None:
         raise RakenneVirhe("Google ei palauttanut hakutuloksia.")
+    try:
+        viimeisin.vaiheet = vaiheet
+    except AttributeError:
+        pass
     raise viimeisin
 
 
@@ -299,6 +321,10 @@ async def tallenna_luonnos(db, rivi: dict, lennot: list[dict]) -> None:
 async def tallenna_virhe(db, rivi: dict, virhe: Exception) -> None:
     """Tallenna epaonnistunut haku D1:een: status on virheen koodi."""
     koodi = getattr(virhe, "koodi", "tuntematon")
+    tiedot = {"virhe": koodi, "viesti": str(virhe)}
+    vaiheet = getattr(virhe, "vaiheet", None)
+    if vaiheet:
+        tiedot["vaiheet"] = vaiheet
     arvot = (
         rivi["id"],
         koodi,
@@ -309,7 +335,7 @@ async def tallenna_virhe(db, rivi: dict, virhe: Exception) -> None:
         rivi["currency"],
         "",
         0,
-        json.dumps({"virhe": koodi, "viesti": str(virhe)}, ensure_ascii=False),
+        json.dumps(tiedot, ensure_ascii=False),
     )
     await db.prepare(TALLENNA_SQL).bind(*arvot).run()
 
