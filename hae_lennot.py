@@ -2,16 +2,10 @@
 """Hae lentojen hinnat Google Flightsista ilman API-avainta.
 
 Kaytto:
-    python hae_lennot.py HEL BCN 2027-02-10
-    python hae_lennot.py HEL BCN 2027-02-10 --return 2027-02-17 --max-stops 3 --json
+    python hae_lennot.py HEL BCN 2027-02-10 [--return PVM] [--json]
 
-Menetelma: Google Flightsin julkinen haku (tfs-protobuf-parametri) + HTML-vastauksen
-parsinta. Ei API-avainta, ei selainta. Google voi muuttaa sivuansa tai estaa IP-osoitteen.
-
-Jos Google ei palauta hakutuloksia, haku palaa Kiwi.comin GraphQL-rajapintaan, sitten
-Ryanairin farfnd-rajapintaan ja komentorilla Playwright-varahakuun (selain_haku.py).
-Haku- ja parsintakoodi on puhdasta Pythonia, joten se toimii myos worker.py:ssa;
-komentorivi tarvitsee primp-paketin HTTP-pyyntoihin.
+Google-haku on julkisen sivun parsintaa. Jos Google ei palauta tuloksia, haku
+kokeilee Kiwi-, Ryanair- ja (komentorivilla) Playwright-varahakua.
 """
 import argparse
 import base64
@@ -22,7 +16,7 @@ import sys
 import time
 from urllib.parse import urlencode
 
-# Google nayttaa EU/edustapalvelin-IP:ille consent-sivun ilman naita evasteita.
+# Google nayttaa consent-sivun ilman evasteita.
 CONSENT_COOKIES = {
     "CONSENT": "YES+cb.20240101-00-p0.en+FX+000",
     "SOCS": "CAISNQgQEitib3FfaWRlbnRpdHlmcm9udGVuZHVpc2VydmVyXzIwMjMwODEwLjA4X3AxGgJlbiACGgYIgLC_pwY",
@@ -145,9 +139,7 @@ _ESTON_MERKIT = (
     "before you continue to google",
 )
 
-# 'Verifying...'-sivun merkit. FLI-repo selvitti, että sivun asettamat evästeet
-# (esim. NID) pitävät varmistuksen päällä samassa istunnossa, joten evästeet
-# tyhjennetään ja pyyntö yritetään uudelleen.
+# 'Verifying...'-sivun merkit. Evästeet tyhjennetään ja pyyntö yritetään uudelleen.
 _VARMISTUKSEN_MERKIT = ("verifying...", "/sgsync")
 
 SEAT_KOODIT = {"economy": 1, "premium-economy": 2, "business": 3, "first": 4}
@@ -222,6 +214,8 @@ def _tarkista_haku(
             date.fromisoformat(arvo)
         except ValueError:
             raise SyoteVirhe(f"{nimi} ei ole kelvollinen päivämäärä.") from None
+    if date.fromisoformat(pvm) < date.today():
+        raise SyoteVirhe("Lähtöpäivä ei voi olla menneisyydessä.")
     if paluu is not None and paluu < pvm:
         raise SyoteVirhe("Paluupäivä ei voi olla ennen lähtöpäivää.")
     if not isinstance(luotto, str) or luotto not in SEAT_KOODIT:
@@ -237,7 +231,11 @@ def _tarkista_haku(
             raise SyoteVirhe("Välilaskujen enimmäismäärä pitää olla kokonaisluku.")
         if max_stops < 0:
             raise SyoteVirhe("Välilaskujen enimmäismäärä ei voi olla negatiivinen.")
-    return lahto.strip().upper(), kohde.strip().upper()
+    lahto = lahto.strip().upper()
+    kohde = kohde.strip().upper()
+    if lahto == kohde:
+        raise SyoteVirhe("Lähtö- ja kohdekenttä eivät voi olla samat.")
+    return lahto, kohde
 
 
 def rakenna_params(
@@ -285,11 +283,9 @@ def rakenna_varauslinkki(
     aikuisia: int = 1,
     luotto: str = "economy",
 ) -> str:
-    """Rakenna Google Flightsin varaussivun suora linkki yhdelle lentoreititykselle.
+    """Rakenna Google Flightsin varauslinkki (tfs) yhdelle reititykselle.
 
-    lennot on lista lennon jalkoja. Jokaisella jalalla pitaa olla avaimet:
-    lahto (IATA), kohde (IATA), pvm (YYYY-MM-DD), lentoyhtio (IATA) ja lentonumero.
-    Muoto on sama, jota Google Flights kayttaa omissa varauslinkeissaan (tfs).
+    lennot: lista jalkoja, joilla on lahto, kohde, pvm, lentoyhtio ja lentonumero.
     """
     if not lennot:
         raise ValueError("lennot ei saa olla tyhja")
@@ -354,9 +350,7 @@ def _syy_tyhjasta(html: str) -> HakuVirhe:
     if "errorhasstatus: true" in ala:
         return RakenneVirhe("Google palautti virhetilan (errorHasStatus: true).")
     if _SCRIPT_HAKU.search(html) is not None:
-        # Sivulla on ds:1-data, mutta ei lentorivejä: tyhjä sovelluskuori.
-        # Sivu sisältää myös sana 'captcha' skripteissään, joten tämä tarkistetaan
-        # ennen esto-merkkejä.
+        # Tyhjä sovelluskuori: tarkistetaan ennen esto-merkkejä.
         return TyhjaKuoriVirhe("Google palautti tyhjän sovelluskuoren ilman lentorivejä.")
     if any(m in ala for m in _ESTON_MERKIT):
         return EstoVirhe("Google palautti esto- tai consent-sivun.")
@@ -437,6 +431,11 @@ def parsii(
                     {
                         "lahto_aika": _parse_aika(single_flight[8]),
                         "lahto_pvm": tuple(single_flight[20]),
+                        "saapumis_pvm": (
+                            tuple(single_flight[21])
+                            if len(single_flight) > 21 and single_flight[21]
+                            else ()
+                        ),
                         "saapuminen_aika": _parse_aika(single_flight[10]),
                         "kesto": kesto if isinstance(kesto, (int, float)) else 0,
                         "lahto_koodi": single_flight[3] or "",
@@ -459,6 +458,9 @@ def parsii(
             aika = eka["lahto_aika"]
             tulo_aika = vika["saapuminen_aika"]
             pvm_teksti = _pvm_muoto(eka["lahto_pvm"]) or ""
+            tulo_pvm_teksti = _pvm_muoto(vika["saapumis_pvm"])
+            if tulo_pvm_teksti is None:
+                continue
             lennot = [
                 f"{o['lentoyhtio']} {o['lentonumero']}".strip()
                 for o in osat
@@ -487,7 +489,7 @@ def parsii(
                     "valuutta": valuutta,
                     "lennot_yht": "/".join(str(a) for a in airlines if a),
                     "lahto": f"{pvm_teksti} {aika[0]:02d}:{aika[1]:02d}".strip(),
-                    "saapuminen": f"{tulo_aika[0]:02d}:{tulo_aika[1]:02d}",
+                    "saapuminen": f"{tulo_pvm_teksti} {tulo_aika[0]:02d}:{tulo_aika[1]:02d}",
                     "kesto_min": eka["kesto"],
                     "vaihdot": len(osat) - 1,
                     "co2_g": carbon,
@@ -685,7 +687,7 @@ def parsii_kiwi(
                 "valuutta": valuutta,
                 "lennot_yht": "/".join(dict.fromkeys(nimet)),
                 "lahto": f"{alku_aika[:10]} {alku_aika[11:16]}",
-                "saapuminen": tulo_aika[11:16],
+                "saapuminen": f"{tulo_aika[:10]} {tulo_aika[11:16]}",
                 "kesto_min": kesto_min,
                 "vaihdot": vaihdot,
                 "co2_g": None,
@@ -773,7 +775,7 @@ def parsii_ryanair(
                 "valuutta": valuutta,
                 "lennot_yht": "Ryanair",
                 "lahto": f"{lahtoaika[:10]} {lahtoaika[11:16]}",
-                "saapuminen": saapumisaika[11:16],
+                "saapuminen": f"{saapumisaika[:10]} {saapumisaika[11:16]}",
                 "kesto_min": kesto_min,
                 "vaihdot": 0,
                 "co2_g": None,
@@ -875,8 +877,7 @@ def _hae_html_sync(params: dict[str, str]) -> str:
     """Hae HTML Google Flightsista primp-paketilla (komentorivikaytto)."""
     import primp
 
-    # Google estää nopeat peräkkäiset haut: yritä muutama kerta tuoreella istunnolla.
-    # Uusi primp.Client tyhjentää evästeet, joten jäljelle jäävät vain consent-evästeet.
+    # Uusi primp.Client tyhjentää evästeet; uusi yritys tuoreella istunnolla.
     viimeisin: HakuVirhe | None = None
     for yritys in range(3):
         try:
@@ -913,8 +914,7 @@ def _hae_html_sync(params: dict[str, str]) -> str:
                 ):
                     break
         if yritys < 2:
-            # FLI-repon tapaan varmistussivun tai tyhjän kuoren jälkeen yritetään
-            # pian uudelleen tuoreilla evästeillä.
+            # Varmistussivun tai tyhjän kuoren jälkeen uusi yritys pian.
             if isinstance(viimeisin, (VarmistusVirhe, TyhjaKuoriVirhe)):
                 time.sleep(1 if yritys == 0 else 2)
             else:
@@ -1075,9 +1075,10 @@ def main() -> int:
     )
     for x in jarjestetyt:
         numerot = ", ".join(x.get("lennot") or [])
+        vaihdot = "1 vaihto" if x["vaihdot"] == 1 else f"{x['vaihdot']} vaihtoa"
         rivi = (
             f"{x['hinta']:>7} {x['valuutta']}  {x['lahto']}  {x['kesto_min']:>4} min  "
-            f"{x['vaihdot']} vaihtoa  {x['lennot_yht']}"
+            f"{vaihdot}  {x['lennot_yht']}"
         )
         if numerot:
             rivi += f"  {numerot}"
