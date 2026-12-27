@@ -41,8 +41,28 @@ def tulos(hinta=100, vaihdot=0):
         "kesto_min": 180,
         "vaihdot": vaihdot,
         "co2_g": None,
-        "lennot": [],
+        "lennot": ["AY 1653"],
         "varauslinkki": None,
+        "lahde": "google",
+        "haettu": f"{TULEVA}T08:00:00Z",
+        "hinnan_ika_min": 0,
+        "omatoimivaihto": False,
+        "lahto_koodi": "HEL",
+        "kohde_koodi": "BCN",
+        "osat": [
+            {
+                "lahto_koodi": "HEL",
+                "kohde_koodi": "BCN",
+                "lahto": f"{TULEVA} 08:00",
+                "saapuminen": f"{TULEVA} 11:00",
+                "kesto_min": 180,
+                "lentoyhtio": "AY",
+                "lentonumero": "1653",
+            }
+        ],
+        "menopaluu": None,
+        "julkaisukelpoinen": True,
+        "puutteet": [],
     }
 
 
@@ -227,6 +247,7 @@ class WorkerVarahakuTest(unittest.TestCase):
         parsii_virhe=None,
         kiwi=None,
         ryanair=None,
+        parsii_kutsut=None,
     ):
         kutsut = []
         vastauksen_status = status
@@ -257,9 +278,18 @@ class WorkerVarahakuTest(unittest.TestCase):
                 worker.hae_lennot, "parsii", side_effect=parsii_virhe
             )
         elif parsii_tulos is not None:
-            parsii_patch = patch.object(
-                worker.hae_lennot, "parsii", return_value=parsii_tulos
-            )
+            if parsii_kutsut is None:
+                parsii_patch = patch.object(
+                    worker.hae_lennot, "parsii", return_value=parsii_tulos
+                )
+            else:
+                def fake_parsii(*args, **kwargs):
+                    parsii_kutsut.append((args, kwargs))
+                    return parsii_tulos
+
+                parsii_patch = patch.object(
+                    worker.hae_lennot, "parsii", side_effect=fake_parsii
+                )
         else:
             parsii_patch = patch.object(
                 worker.hae_lennot, "parsii", return_value=[self.TULOS]
@@ -281,6 +311,38 @@ class WorkerVarahakuTest(unittest.TestCase):
         tulos_lista, kutsut = self._aja(status=200, parsii_tulos=[self.TULOS])
         self.assertEqual(tulos_lista, [self.TULOS])
         self.assertEqual(kutsut, [])
+
+    def test_parsii_saa_lahton_ja_kohteen(self):
+        kutsut = []
+        self._aja(status=200, parsii_tulos=[self.TULOS], parsii_kutsut=kutsut)
+        self.assertEqual(len(kutsut), 1)
+        self.assertEqual(kutsut[0][1].get("lahto"), "HEL")
+        self.assertEqual(kutsut[0][1].get("kohde"), "BCN")
+
+    def test_tallenna_luonnos_saillyttaa_uudet_kentat(self):
+        class FakeStmt:
+            def __init__(self, db):
+                self.db = db
+
+            def bind(self, *arvot):
+                self.db.arvot = arvot
+                return self
+
+            async def run(self):
+                return None
+
+        class FakeDB:
+            arvot = None
+
+            def prepare(self, sql):
+                return FakeStmt(self)
+
+        db = FakeDB()
+        asyncio.run(worker.tallenna_luonnos(db, dict(self.RIVI), [self.TULOS]))
+        tallennettu = json.loads(db.arvot[9])
+        self.assertEqual(tallennettu[0]["lahde"], "google")
+        self.assertTrue(tallennettu[0]["julkaisukelpoinen"])
+        self.assertEqual(tallennettu[0]["osat"][0]["lahto_koodi"], "HEL")
 
     def test_kiwi_tyhja_jatkaa_ryanairiin(self):
         tulos_lista, kutsut = self._aja(
