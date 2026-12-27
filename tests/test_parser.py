@@ -124,6 +124,19 @@ class GoogleParserTest(unittest.TestCase):
         with self.assertRaises(h.EstoVirhe):
             h.parsii("<html>unusual traffic from your network</html>")
 
+    def test_ds1_skripti_ilman_dataa_nostaa_rakennevirheen(self):
+        with self.assertRaises(h.RakenneVirhe):
+            h.parsii('<script class="ds:1">foo</script>')
+
+    def test_rivit_ei_lista_nostaa_rakennevirheen(self):
+        html = (
+            '<script class="ds:1">data:'
+            + json.dumps([None, None, None, [5]])
+            + ", sideChannel</script>"
+        )
+        with self.assertRaises(h.RakenneVirhe):
+            h.parsii(html)
+
 
 class KiwiJaRyanairParserTest(unittest.TestCase):
     def _kiwi_vastaus(self):
@@ -249,6 +262,18 @@ class SelainParserTest(unittest.TestCase):
         self.assertEqual(r["vaihdot"], 0)
         self.assertEqual(r["lennot_yht"], "Ryanair")
         self.assertEqual(r["hinta"], 85)
+
+    def test_skyscanner_valikkoteksti_ei_ole_lentoyhtio(self):
+        teksti = (
+            "Siirry tuloksen tietoihin\n"
+            "Ryanair\n"
+            "klo 10:00 - klo 10:45\n"
+            "kestää 45 minuuttia\n"
+            "Suora lento\n"
+            "85 €"
+        )
+        tulos = s.parsii_skyscanner([teksti], "2027-02-10")
+        self.assertEqual(tulos[0]["lennot_yht"], "Ryanair")
 
     def test_skyscanner_tunnit_ja_minuutit(self):
         teksti = (
