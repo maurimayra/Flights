@@ -16,7 +16,7 @@ class KomentoriviTest(unittest.TestCase):
         "valuutta": "USD",
         "lennot_yht": "Scandinavian Airlines",
         "lahto": "2027-03-05 07:00",
-        "saapuminen": "12:55",
+        "saapuminen": "2027-03-05 12:55",
         "kesto_min": 355,
         "vaihdot": 0,
         "co2_g": None,
@@ -113,6 +113,21 @@ class KomentoriviTest(unittest.TestCase):
         self.assertEqual(rivit[0], "1 vaihtoehtoa, halvin 61 USD")
         self.assertNotIn("EUR", out)
         self.assertIn("61 USD", rivit[2])
+
+    def test_vaihtojen_yksikkomuoto(self):
+        for maara, odotettu in ((0, "0 vaihtoa"), (1, "1 vaihto"), (2, "2 vaihtoa")):
+            with self.subTest(maara=maara):
+                tulos = dict(self.TULOS, vaihdot=maara)
+                koodi, out, err = self._aja(
+                    ["HEL", "BCN", "2027-03-05"],
+                    hae={"return_value": [tulos]},
+                )
+                self.assertEqual(koodi, 0)
+                self.assertEqual(err, "")
+                rivi = out.splitlines()[2]
+                self.assertIn(odotettu, rivi)
+                if maara == 1:
+                    self.assertNotIn("1 vaihtoa", rivi)
 
 
 if __name__ == "__main__":
