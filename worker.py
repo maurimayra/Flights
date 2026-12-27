@@ -3,9 +3,9 @@
 Ajastus on wrangler.jsonc-tiedoston triggers.crons-kohdassa.
 Kasin testaus paikallisesti:
 
-    npx wrangler d1 migrations apply lennot --local
-    npx wrangler dev --test-scheduled
-    curl "http://localhost:8787/cdn-cgi/handler/scheduled"
+    npx wrangler@4 d1 migrations apply lennot --local
+    npx wrangler@4 dev --test-scheduled
+    curl "http://127.0.0.1:8787/cdn-cgi/handler/scheduled?cron=0+6+*+*+*"
 """
 import asyncio
 import json
@@ -152,8 +152,10 @@ async def hae_reitti(rivi: dict) -> list[dict]:
         else:
             if vastaus.status == 429:
                 viimeisin = RateLimitVirhe("Google rajoitti pyyntoja (HTTP 429).")
-            elif vastaus.status == 403:
-                viimeisin = EstoVirhe("Google esti pyynnon (HTTP 403).")
+            elif vastaus.status in (401, 403, 451):
+                viimeisin = EstoVirhe(
+                    f"Google esti pyynnon (HTTP {vastaus.status})."
+                )
             elif vastaus.status != 200:
                 viimeisin = RakenneVirhe(
                     f"Google palautti odottamattoman vastauksen (HTTP {vastaus.status})."
