@@ -20,8 +20,28 @@ class KomentoriviTest(unittest.TestCase):
         "kesto_min": 355,
         "vaihdot": 0,
         "co2_g": None,
-        "lennot": [],
+        "lennot": ["AY 1653"],
         "varauslinkki": None,
+        "lahde": "kayak",
+        "haettu": "2027-03-05T07:00:00Z",
+        "hinnan_ika_min": 0,
+        "omatoimivaihto": False,
+        "lahto_koodi": "HEL",
+        "kohde_koodi": "BCN",
+        "osat": [
+            {
+                "lahto_koodi": "HEL",
+                "kohde_koodi": "BCN",
+                "lahto": "2027-03-05 07:00",
+                "saapuminen": "2027-03-05 12:55",
+                "kesto_min": 355,
+                "lentoyhtio": "AY",
+                "lentonumero": "1653",
+            }
+        ],
+        "menopaluu": None,
+        "julkaisukelpoinen": True,
+        "puutteet": [],
     }
     KENTAT = {
         "hinta",
@@ -34,6 +54,16 @@ class KomentoriviTest(unittest.TestCase):
         "co2_g",
         "lennot",
         "varauslinkki",
+        "lahde",
+        "haettu",
+        "hinnan_ika_min",
+        "omatoimivaihto",
+        "lahto_koodi",
+        "kohde_koodi",
+        "osat",
+        "menopaluu",
+        "julkaisukelpoinen",
+        "puutteet",
     }
 
     def _aja(self, args, hae=None):

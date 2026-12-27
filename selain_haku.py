@@ -19,6 +19,7 @@ from datetime import date, timedelta
 from urllib.parse import quote
 
 from hae_lennot import HakuVirhe, RakenneVirhe
+from tulokset import hinnan_ika_min, merkitse_julkaisukelpoisuus, utc_aikaleima
 
 # Sivujen osoitteet.
 SKYSCANNER_URL = "https://www.skyscanner.fi/transport/flights/{lahto}/{kohde}/{pvm}/"
@@ -135,6 +136,11 @@ def _paivasiirtyma(
     return 1 if tulo_t * 60 + tulo_m < lahto_t * 60 + lahto_m else 0
 
 
+def _omatoimivaihto(teksti: str) -> bool:
+    ala = teksti.lower()
+    return "omatoiminen vaihto" in ala or "self-transfer" in ala
+
+
 def _lentoyhtio_norm(arvo: str) -> str:
     arvo = arvo.strip(" \t\n–-")
     arvo = re.sub(r"\s+", " ", arvo)
@@ -166,8 +172,18 @@ def _skyscanner_yhtio(rivit: list[str]) -> str:
     return ""
 
 
-def parsii_skyscanner(tekstit: list[str], pvm: str, valuutta: str = "EUR") -> list[dict]:
+def parsii_skyscanner(
+    tekstit: list[str],
+    pvm: str,
+    valuutta: str = "EUR",
+    *,
+    lahto: str = "",
+    kohde: str = "",
+    haettu: str | None = None,
+) -> list[dict]:
     """Muunna Skyscannerin tuloskorttien tekstit samaan muotoon kuin Google-tulokset."""
+    haettu_iso = haettu or utc_aikaleima()
+    ika_min = hinnan_ika_min(haettu_iso)
     tulos: list[dict] = []
     for teksti in tekstit:
         if not isinstance(teksti, str) or not teksti.strip():
@@ -227,21 +243,31 @@ def parsii_skyscanner(tekstit: list[str], pvm: str, valuutta: str = "EUR") -> li
         yhtiö = _skyscanner_yhtio(rivit)
 
         tulos.append(
-            {
-                "hinta": hinta,
-                "valuutta": loytynyt_valuutta,
-                "lennot_yht": yhtiö,
-                "lahto": f"{pvm} {_kellonaika(lahto_t, lahto_m)}",
-                "saapuminen": (
-                    f"{_saapumispaiva(pvm, paivasiirtyma)} "
-                    f"{_kellonaika(tulo_t, tulo_m)}"
-                ),
-                "kesto_min": kesto_min,
-                "vaihdot": vaihdot,
-                "co2_g": None,
-                "lennot": [],
-                "varauslinkki": None,
-            }
+            merkitse_julkaisukelpoisuus(
+                {
+                    "hinta": hinta,
+                    "valuutta": loytynyt_valuutta,
+                    "lennot_yht": yhtiö,
+                    "lahto": f"{pvm} {_kellonaika(lahto_t, lahto_m)}",
+                    "saapuminen": (
+                        f"{_saapumispaiva(pvm, paivasiirtyma)} "
+                        f"{_kellonaika(tulo_t, tulo_m)}"
+                    ),
+                    "kesto_min": kesto_min,
+                    "vaihdot": vaihdot,
+                    "co2_g": None,
+                    "lennot": [],
+                    "varauslinkki": None,
+                    "lahde": "skyscanner",
+                    "haettu": haettu_iso,
+                    "hinnan_ika_min": ika_min,
+                    "omatoimivaihto": _omatoimivaihto(teksti),
+                    "lahto_koodi": str(lahto or "").strip().upper(),
+                    "kohde_koodi": str(kohde or "").strip().upper(),
+                    "osat": [],
+                    "menopaluu": None,
+                }
+            )
         )
     return tulos
 
@@ -319,8 +345,19 @@ def _lentoyhtio_kortista(rivit: list[str]) -> str:
     return ""
 
 
-def parsii_kayak_perhe(tekstit: list[str], pvm: str, valuutta: str = "EUR") -> list[dict]:
+def parsii_kayak_perhe(
+    tekstit: list[str],
+    pvm: str,
+    valuutta: str = "EUR",
+    lahde: str = "kayak",
+    *,
+    lahto: str = "",
+    kohde: str = "",
+    haettu: str | None = None,
+) -> list[dict]:
     """Muunna KAYAKin tai Momondon tuloskorttien tekstit samaan muotoon."""
+    haettu_iso = haettu or utc_aikaleima()
+    ika_min = hinnan_ika_min(haettu_iso)
     tulos: list[dict] = []
     for teksti in tekstit:
         if not isinstance(teksti, str) or not teksti.strip():
@@ -398,31 +435,61 @@ def parsii_kayak_perhe(tekstit: list[str], pvm: str, valuutta: str = "EUR") -> l
         yhtiö = _lentoyhtio_kortista(rivit)
 
         tulos.append(
-            {
-                "hinta": hinta,
-                "valuutta": loytynyt_valuutta,
-                "lennot_yht": yhtiö,
-                "lahto": f"{pvm} {_kellonaika(lahto_t, lahto_m)}",
-                "saapuminen": (
-                    f"{_saapumispaiva(pvm, paivasiirtyma)} "
-                    f"{_kellonaika(tulo_t, tulo_m)}"
-                ),
-                "kesto_min": kesto_min,
-                "vaihdot": vaihdot,
-                "co2_g": None,
-                "lennot": [],
-                "varauslinkki": None,
-            }
+            merkitse_julkaisukelpoisuus(
+                {
+                    "hinta": hinta,
+                    "valuutta": loytynyt_valuutta,
+                    "lennot_yht": yhtiö,
+                    "lahto": f"{pvm} {_kellonaika(lahto_t, lahto_m)}",
+                    "saapuminen": (
+                        f"{_saapumispaiva(pvm, paivasiirtyma)} "
+                        f"{_kellonaika(tulo_t, tulo_m)}"
+                    ),
+                    "kesto_min": kesto_min,
+                    "vaihdot": vaihdot,
+                    "co2_g": None,
+                    "lennot": [],
+                    "varauslinkki": None,
+                    "lahde": lahde,
+                    "haettu": haettu_iso,
+                    "hinnan_ika_min": ika_min,
+                    "omatoimivaihto": _omatoimivaihto(teksti),
+                    "lahto_koodi": str(lahto or "").strip().upper(),
+                    "kohde_koodi": str(kohde or "").strip().upper(),
+                    "osat": [],
+                    "menopaluu": None,
+                }
+            )
         )
     return tulos
 
 
-def parsii_momondo(tekstit: list[str], pvm: str, valuutta: str = "EUR") -> list[dict]:
-    return parsii_kayak_perhe(tekstit, pvm, valuutta)
+def parsii_momondo(
+    tekstit: list[str],
+    pvm: str,
+    valuutta: str = "EUR",
+    *,
+    lahto: str = "",
+    kohde: str = "",
+    haettu: str | None = None,
+) -> list[dict]:
+    return parsii_kayak_perhe(
+        tekstit, pvm, valuutta, "momondo", lahto=lahto, kohde=kohde, haettu=haettu
+    )
 
 
-def parsii_kayak(tekstit: list[str], pvm: str, valuutta: str = "EUR") -> list[dict]:
-    return parsii_kayak_perhe(tekstit, pvm, valuutta)
+def parsii_kayak(
+    tekstit: list[str],
+    pvm: str,
+    valuutta: str = "EUR",
+    *,
+    lahto: str = "",
+    kohde: str = "",
+    haettu: str | None = None,
+) -> list[dict]:
+    return parsii_kayak_perhe(
+        tekstit, pvm, valuutta, "kayak", lahto=lahto, kohde=kohde, haettu=haettu
+    )
 
 
 def _hae_selaimella(url: str, valitsin: str, odotusaika_ms: int = 4000) -> list[str]:
@@ -489,13 +556,13 @@ def _hae_selaimella(url: str, valitsin: str, odotusaika_ms: int = 4000) -> list[
 def hae_skyscanner(lahto: str, kohde: str, pvm: str, valuutta: str = "EUR") -> list[dict]:
     url = rakenna_skyscanner_url(lahto, kohde, pvm)
     tekstit = _hae_selaimella(url, SKYSCANNER_KORTTI, 4000)
-    return parsii_skyscanner(tekstit, pvm, valuutta)
+    return parsii_skyscanner(tekstit, pvm, valuutta, lahto=lahto, kohde=kohde)
 
 
 def hae_momondo(lahto: str, kohde: str, pvm: str, valuutta: str = "EUR") -> list[dict]:
     url = rakenna_momondo_url(lahto, kohde, pvm)
     tekstit = _hae_selaimella(url, KAYAK_KORTTI, 6000)
-    return parsii_momondo(tekstit, pvm, valuutta)
+    return parsii_momondo(tekstit, pvm, valuutta, lahto=lahto, kohde=kohde)
 
 
 def hae_kayak(
@@ -503,7 +570,7 @@ def hae_kayak(
 ) -> list[dict]:
     url = rakenna_kayak_url(lahto, kohde, pvm, valuutta)
     tekstit = _hae_selaimella(url, KAYAK_KORTTI, 6000)
-    return parsii_kayak(tekstit, pvm, valuutta)
+    return parsii_kayak(tekstit, pvm, valuutta, lahto=lahto, kohde=kohde)
 
 
 def hae_selain(
