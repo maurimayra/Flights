@@ -181,6 +181,8 @@ async def hae_reitti(rivi: dict) -> list[dict]:
                         not rivi["return_date"],
                         rivi["adults"],
                         rivi["cabin"],
+                        lahto=rivi["origin"],
+                        kohde=rivi["destination"],
                     )
                 except HakuVirhe as e:
                     viimeisin = e
