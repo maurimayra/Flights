@@ -185,13 +185,15 @@ class HaeHtmlSyncTest(unittest.TestCase):
         self._tarkista_kutsut(asiakkaat, 3)
         self.assertEqual(tauot, [5, 10])
 
-    def test_errorhasstatus_virhetila_ei_hyvaksyta_tulokseksi(self):
+    def test_errorhasstatus_virhetila_palauttaa_rakennevirheen_heti(self):
         tulos, asiakkaat, tauot = self._aja(
-            [self._vastaus(200, self._virhetila_html())] * 3
+            [self._vastaus(200, self._virhetila_html())]
         )
-        self.assertIsInstance(tulos, h.TyhjaKuoriVirhe)
-        self._tarkista_kutsut(asiakkaat, 3)
-        self.assertEqual(tauot, [1, 2])
+        self.assertIsInstance(tulos, h.RakenneVirhe)
+        self.assertNotIsInstance(tulos, h.TyhjaKuoriVirhe)
+        self.assertIn("errorHasStatus", str(tulos))
+        self._tarkista_kutsut(asiakkaat, 1)
+        self.assertEqual(tauot, [])
 
     def test_sivu_ilman_ds1_dataa_ei_yrita_uudelleen(self):
         tulos, asiakkaat, tauot = self._aja(
