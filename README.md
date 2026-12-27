@@ -25,6 +25,9 @@ ajastetusti ja tallentaa tuloksen luonnoksena D1-tietokantaan.
   Playwright-varahakua: Skyscanner, Momondo ja KAYAK.
 - Näyttää hinnan, lähtöajan, keston, vaihtojen määrän, lentoyhtiöt ja lentonumerot.
   JSON-tuloksessa myös saapumisaika sisältää päivämäärän.
+- Lisää jokaiseen tulokseen lähteen, hinnan iän ja hakuajan, omatoimivaihdon,
+  lähtö- ja kohdekentät, jokaisen jalan tiedot erikseen sekä menopaluun meno- ja
+  paluuosat erikseen. Puutteellisen tuloksen se merkitsee julkaisukelvottomaksi.
 - Muodostaa yhdensuuntaisille vaihtoehdoille suoran varauslinkin Google Flightsin
   varaussivulle, kun lentonumerot ja päivämäärät saadaan (Google- ja
   Kiwi-varahaku). Linkki säilyttää haun matkustajamäärän ja matkustusluokan.
@@ -123,7 +126,36 @@ JSON-tulosteessa jokaisella vaihtoehdolla on nämä kentät:
   "vaihdot": 1,
   "co2_g": null,
   "lennot": ["FR 9144", "W9 5361"],
-  "varauslinkki": "https://www.google.com/travel/flights/booking?tfs=..."
+  "varauslinkki": "https://www.google.com/travel/flights/booking?tfs=...",
+  "lahde": "kiwi",
+  "haettu": "2026-12-27T13:30:00Z",
+  "hinnan_ika_min": 0,
+  "omatoimivaihto": null,
+  "lahto_koodi": "HEL",
+  "kohde_koodi": "BCN",
+  "osat": [
+    {
+      "lahto_koodi": "HEL",
+      "kohde_koodi": "STN",
+      "lahto": "2027-02-10 21:45",
+      "saapuminen": "2027-02-10 22:55",
+      "kesto_min": 70,
+      "lentoyhtio": "FR",
+      "lentonumero": "9144"
+    },
+    {
+      "lahto_koodi": "STN",
+      "kohde_koodi": "BCN",
+      "lahto": "2027-02-11 07:10",
+      "saapuminen": "2027-02-11 09:05",
+      "kesto_min": 115,
+      "lentoyhtio": "W9",
+      "lentonumero": "5361"
+    }
+  ],
+  "menopaluu": null,
+  "julkaisukelpoinen": true,
+  "puutteet": []
 }
 ```
 
@@ -134,6 +166,28 @@ JSON-tulosteessa jokaisella vaihtoehdolla on nämä kentät:
 - `varauslinkki` on suora linkki varaussivulle. Se muodostetaan vain yhdensuuntaisille
   hauille, koska menopaluun paluulentoja ei ole hakutuloksessa. Linkki säilyttää
   haun aikuisten määrän ja matkustusluokan.
+- `lahde` kertoo hakutuloksen lähteen: `google`, `kiwi`, `ryanair`, `skyscanner`,
+  `momondo` tai `kayak`.
+- `haettu` on aika UTC-muodossa (`YYYY-MM-DDTHH:MM:SSZ`), jolloin hinta haettiin.
+  `hinnan_ika_min` on hinnan ikä minuutteina tästä ajasta laskettuna. Tuoreessa
+  hakukierroksessa se on `0`, ja vanhenevan tuloksen ikä saadaan vertaamalla
+  `haettu`-aikaa nykyhetkeen (funktio `hinnan_ika_min`).
+- `omatoimivaihto` on `false`, jos lento on suora, `true`, jos selainkortti kertoo
+  omatoimivaihdosta, ja `null`, jos lähde ei kerro sitä (yleensä vaihdollinen
+  Google- tai Kiwi-lento).
+- `lahto_koodi` ja `kohde_koodi` ovat reitin lähtö- ja kohdekenttä. Menopaluussa
+  `kohde_koodi` on meno-osan kohdekenttä.
+- `osat` sisältää jokaisen lentojalan erikseen: `lahto_koodi`, `kohde_koodi`,
+  `lahto`, `saapuminen`, `kesto_min`, `lentoyhtio` ja `lentonumero`.
+- `menopaluu` on yhdensuuntaisella `null`. Menopaluulla se on
+  `{"meno": [...], "paluu": [...]}`, joissa kummassakin on saman muotoiset
+  jalkaosat kuin `osat`-listassa. `osat` sisältää silti kaikki jalat peräkkäin.
+- `julkaisukelpoinen` ja `puutteet` kertovat, kelpaako tulos julkaistavaksi.
+  `julkaisukelpoinen` on `true`, kun hinta, valuutta, lähde, aikaleima, ajat,
+  kesto, vaihdot, kenttäkoodit ja jalkojen tiedot ovat kunnossa ja menopaluulla on
+  sekä meno- että paluuosa. Muuten se on `false` (julkaisukelvoton) ja `puutteet`
+  listaa puuttuvat tai virheelliset kentät, esimerkiksi `["osat"]` tai
+  `["osat.lentonumero"]`. Tulosta ei poisteta hakutuloksesta.
 - `lennot_yht` voi olla tyhjä merkkijono omatoimivaihtokortissa, jossa lukee
   esimerkiksi "Useita" tai "Multiple airlines".
 - `co2_g` voi olla `null`, kun tulos tulee Kiwi- tai Ryanair-varahausta tai
@@ -156,7 +210,10 @@ GitHub Actions ajaa samat testit jokaisesta pushista ja vetopyynnöstä
 
 `worker.py` hakee `routes`-taulun aktiiviset reitit D1:stä, hakee niiden hinnat ja
 tallentaa tuloksen `drafts`-tauluun (`status = 'draft'`, `result_json` sisältää samat
-kentät kuin komentorivin JSON, mukaan lukien `lennot` ja `varauslinkki`). Jos Googlen
+kentät kuin komentorivin JSON, mukaan lukien `lennot`, `varauslinkki`, `lahde`,
+`haettu`, `osat`, `menopaluu`, `julkaisukelpoinen` ja `puutteet`). Worker tallentaa
+luonnokseen myös julkaisukelvottomat tulokset, jotta raakadata ei katoa. Jatkokäsittelyn
+pitää jättää ne julkaisematta `julkaisukelpoinen`-kentän perusteella. Jos Googlen
 haku epäonnistuu tai palauttaa tyhjän tuloksen, worker kokeilee Kiwi-varahakua ja sen
 jälkeen Ryanair-varahakua ennen virheen tallentamista. Myös tyhjä Kiwi- tai
 Ryanair-tulos siirtää seuraavaan varahakuun. Jos kaikki haut epäonnistuvat, tallennettu
@@ -240,7 +297,10 @@ curl "http://127.0.0.1:8787/cdn-cgi/handler/scheduled?cron=0+6+*+*+*"
   lopuksi valinnaista Playwright-varahakua. Varahaut palauttavat samat kentät ja
   tukevat vain economy-luokkaa. Kiwi muodostaa varauslinkin yhdensuuntaisille
   lennoille; Ryanair- ja selainvarahaku eivät muodosta sitä. CO2-tieto (`co2_g`) on
-  varahauissa `null`. Jos kaikki haut epäonnistuvat, päävirhe on Googlen haun virhe ja
+  varahauissa `null`. Google- ja Kiwi-varahaku eivät kerro omatoimivaihdosta, joten
+  niiden vaihdollisissa tuloksissa `omatoimivaihto` on `null`; selainvarahaku tunnistaa
+  sen kortin tekstistä ja Ryanair-varahaku palauttaa vain suoria lentoja (`false`).
+  Jos kaikki haut epäonnistuvat, päävirhe on Googlen haun virhe ja
   `result_json`-kentän `vaiheet`-lista kertoo kaikkien vaiheiden virheet.
 - **Käyttöehdot.** Googlen ja Kiwi.comin sivujen automaattinen skreidaus on niiden
   käyttöehtojen vastaista. Käytä työkalua henkilökohtaisesti ja harvakseltaan, älä
@@ -250,14 +310,20 @@ curl "http://127.0.0.1:8787/cdn-cgi/handler/scheduled?cron=0+6+*+*+*"
   vaihtoehtoa ja tukee vain economy-luokkaa.
 - **Ryanair-varahaku.** Kolmas varahaku käyttää Ryanairin julkista `farfnd`-rajapintaa
   ilman API-avainta. Se palauttaa vain suorat Ryanair-lennot, vain yhdensuuntaiset
-  lennot, vain economy-luokan ja vain yhden aikuisen. `co2_g` ja `varauslinkki` ovat
-  `null`. Muilla reiteillä haku palauttaa 0 vaihtoehtoa.
+  lennot, vain economy-luokan ja vain yhden aikuisen. `omatoimivaihto` on `false`,
+  mutta `co2_g` ja `varauslinkki` ovat `null`. Jos vastauksesta puuttuu lentokenttien
+  IATA-koodit, tulos merkitään julkaisukelvottomaksi. Muilla reiteillä haku palauttaa
+  0 vaihtoehtoa.
 - **Playwright-varahaku (valinnainen, vain komentorivi).** Jos Google, Kiwi ja Ryanair
   eivät palauta tuloksia, komentorivi avaa Chromiumin tavallisella selainprofiililla ja
   hakee tulokset Skyscannerista, Momondosta ja KAYAKista. Se tukee vain yhdensuuntaisia
   lentoja, economy-luokkaa ja yhtä aikuista. `max_stops` suodattaa tulokset myös
   selainhaussa. `lennot` on tyhjä lista eikä `varauslinkki`-linkkiä muodosteta, koska
-  sivun tekstistä ei saada lentonumeroita. `saapuminen` sisältää päivämäärän, joka
+  sivun tekstistä ei saada lentonumeroita eikä jalkojen tietoja. Siksi selainhaun
+  tulokset ovat julkaisukelvottomia (`julkaisukelpoinen: false`, ja `puutteet`
+  sisältää `osat`). `lahto_koodi` ja `kohde_koodi` tulevat hakupyynnöstä.
+  `omatoimivaihto` on `true`, jos kortin teksti kertoo omatoimivaihdosta, muuten
+  `false`. `saapuminen` sisältää päivämäärän, joka
   lasketaan kortin päiväsiirtymästä (`+1`) tai kellonaikojen perusteella. `co2_g` on
   `null`. `lennot_yht` voi olla tyhjä omatoimivaihtokortissa. KAYAK näyttää hinnan sivun omassa valuutassa
   (esimerkiksi USD); `valuutta`-kenttä kertoo todellisen valuutan. Selainvarahaku on
@@ -283,6 +349,9 @@ curl "http://127.0.0.1:8787/cdn-cgi/handler/scheduled?cron=0+6+*+*+*"
   virhetila `errorHasStatus: true` palauttaa rakennevirheen heti ilman
   uudelleenyritystä. Siksi haku jatkuu edelleen Kiwi-varahakuun.
 - **Vain yhdensuuntainen varauslinkki.** Menopaluun `varauslinkki` on `null`.
+  Menopaluun `menopaluu`-kenttä sisältää meno- ja paluuosat erikseen. Google-parseri
+  jakaa osat meno- ja paluuosaan haun kohdekentän perusteella; jos jakoa ei saada,
+  tulos merkitään julkaisukelvottomaksi (`puutteet` sisältää `menopaluu`).
 - **Ei monivaiheisia (multi-city) hakuja.** `rakenna_params` tukee yhtä tai kahta
   matkasuuntaa.
 - **Ei suodattimia tuloksille.** Lentoyhtiö-, aikaikkuna- ja vaihtoaikasuodattimia ei
