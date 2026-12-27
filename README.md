@@ -24,9 +24,9 @@ ajastetusti ja tallentaa tuloksen luonnoksena D1-tietokantaan.
   Kiwi ja Ryanair eivät palauta tuloksia, komentorivi kokeilee valinnaista
   Playwright-varahakua: Skyscanner, Momondo ja KAYAK.
 - Näyttää hinnan, lähtöajan, keston, vaihtojen määrän, lentoyhtiöt ja lentonumerot.
-- Muodostaa jokaiselle yhdensuuntaiselle vaihtoehdolle suoran varauslinkin
-  Google Flightsin varaussivulle. Linkki säilyttää haun matkustajamäärän ja
-  matkustusluokan.
+- Muodostaa yhdensuuntaisille vaihtoehdoille suoran varauslinkin Google Flightsin
+  varaussivulle, kun lentonumerot ja päivämäärät saadaan (Google- ja
+  Kiwi-varahaku). Linkki säilyttää haun matkustajamäärän ja matkustusluokan.
 - Toimii sekä komentoriviltä että Cloudflare Workerin `scheduled()`-ajossa.
 
 ## Asennus
@@ -73,9 +73,10 @@ python hae_lennot.py HEL BCN 2027-02-10
 | `--no-playwright` | ei | Ohittaa valinnaisen selainvarahaun (Skyscanner, Momondo, KAYAK) |
 
 Työkalu tarkistaa ennen hakua, että lentokenttäkoodit ovat kolmen kirjaimen
-IATA-koodeja, päivämäärät ovat kelvollisia ja muodossa `YYYY-MM-DD`, paluupäivä ei ole
-ennen lähtöpäivää ja aikuisia on vähintään yksi. Virheellinen syöte antaa selkeän
-virheilmoituksen eikä käynnistä hakua.
+IATA-koodeja (isot ja pienet kirjaimet sekä ympärillä olevat välilyönnit hyväksytään),
+päivämäärät ovat kelvollisia ja muodossa `YYYY-MM-DD`, paluupäivä ei ole ennen
+lähtöpäivää ja aikuisia on 1–9. Virheellinen syöte antaa selkeän virheilmoituksen
+eikä käynnistä hakua.
 
 ### Esimerkkejä
 
@@ -92,14 +93,14 @@ python hae_lennot.py HEL LHR 2027-03-05 --adults 3 --cabin business
 
 ### Esimerkkituloste
 
-Oikea ajo 15.12.2026 reitille HEL–BCN (2027-02-10) palautti 6 vaihtoehtoa, joista
-halvin oli 105 EUR Air Balticlla. Tulosteen muoto:
+Oikea ajo 27.12.2026 reitille HEL–BCN (2027-02-10) palautti Kiwi-varahaun kautta
+30 vaihtoehtoa, joista halvin oli 71 EUR. Tulosteen muoto:
 
 ```text
-6 vaihtoehtoa, halvin 105 EUR
+30 vaihtoehtoa, halvin 71 EUR
 
-    105 EUR  2027-02-10 08:00  245 min  0 vaihtoa  Air Baltic  BT 123
-    118 EUR  2027-02-10 12:35  310 min  1 vaihtoa  Finnair/Air Baltic  AY 123, BT 456
+     71 EUR  2027-02-10 21:45   740 min  1 vaihtoa  Ryanair/Wizz Air UK  FR 9144, W9 5361
+     85 EUR  2027-02-10 21:45  1490 min  1 vaihtoa  Ryanair/easyJet  FR 9144, U2 8059
     ...
 
 Varauslinkki (halvin): https://www.google.com/travel/flights/booking?tfs=...
@@ -111,15 +112,15 @@ JSON-tulosteessa jokaisella vaihtoehdolla on nämä kentät:
 
 ```json
 {
-  "hinta": 105,
+  "hinta": 71,
   "valuutta": "EUR",
-  "lennot_yht": "Air Baltic",
-  "lahto": "2027-02-10 08:00",
-  "saapuminen": "11:25",
-  "kesto_min": 205,
-  "vaihdot": 0,
-  "co2_g": 120000,
-  "lennot": ["BT 123"],
+  "lennot_yht": "Ryanair/Wizz Air UK",
+  "lahto": "2027-02-10 21:45",
+  "saapuminen": "09:05",
+  "kesto_min": 740,
+  "vaihdot": 1,
+  "co2_g": null,
+  "lennot": ["FR 9144", "W9 5361"],
   "varauslinkki": "https://www.google.com/travel/flights/booking?tfs=..."
 }
 ```
@@ -130,7 +131,8 @@ JSON-tulosteessa jokaisella vaihtoehdolla on nämä kentät:
   haun aikuisten määrän ja matkustusluokan.
 - `lennot_yht` voi olla tyhjä merkkijono omatoimivaihtokortissa, jossa lukee
   esimerkiksi "Useita" tai "Multiple airlines".
-- `co2_g` voi olla `null`, kun tulos tulee Kiwi-varahausta (Kiwi ei anna CO2-tietoa).
+- `co2_g` voi olla `null`, kun tulos tulee Kiwi- tai Ryanair-varahausta tai
+  selainvarahausta (ne eivät anna CO2-tietoa).
 
 ## Testit
 
@@ -168,16 +170,17 @@ lento FR 9144). Reitillä HEL–BCN Ryanair ei tarjoa suoraa lentoa, joten haku 
 0 vaihtoehtoa.
 
 Hakujen väliin jää tahdistus: worker odottaa 12 sekuntia ennen seuraavaa reittiä.
-Jos haku epäonnistuu, worker yrittää uudelleen ja odottaa syyn mukaan: esto 30 s,
-rate limit 60 s, varmistussivu tai tyhjä sovelluskuori 1 s ja 2 s. Muu rakennevirhe
-palautuu heti ilman uudelleenyritystä. Epäonnistunut haku tallentuu myös
+Jos haku epäonnistuu, worker yrittää uudelleen ja odottaa syyn mukaan: esto
+(HTTP 401, 403 tai 451) 30 s, rate limit (HTTP 429) 60 s, varmistussivu tai tyhjä
+sovelluskuori 1 s ja 2 s. Muu rakennevirhe (myös `errorHasStatus: true`) palautuu
+heti ilman uudelleenyritystä. Epäonnistunut haku tallentuu myös
 `drafts`-tauluun, jossa `status` on virheen koodi ja `result_json` sisältää
 virheen viestin:
 
 | `status` | Merkitys |
 | --- | --- |
 | `draft` | Haku onnistui, luonnos tallennettiin |
-| `esto` | Google esti pyynnön (esto-, captcha- tai consent-sivu, HTTP 403) |
+| `esto` | Google esti pyynnön (esto-, captcha- tai consent-sivu, HTTP 401, 403 tai 451) |
 | `rate_limit` | Google rajoitti pyyntöjä (HTTP 429 tai liian monta hakua) |
 | `rakenne` | Sivun rakenne muuttui tai tuloksia ei saatu |
 | `syote` | Reitin tiedot ovat virheelliset (esim. huono IATA-koodi tai päivämäärä) |
@@ -212,10 +215,12 @@ curl "http://127.0.0.1:8787/cdn-cgi/handler/scheduled?cron=0+6+*+*+*"
   Google Flightsin uusi selainversio palauttaa pelkän sovelluskuoren, joka lataa
   hakutulokset vasta selaimessa, joten pelkkä HTTP-haku voi palauttaa virheen
   "Google palautti sivun ilman hakutuloksia". Siksi työkalu kokeilee automaattisesti
-  Kiwi.comin julkista GraphQL-rajapintaa, jos Google ei palauta tuloksia. Varahaku
-  palauttaa samat kentät ja varauslinkin yhdensuuntaisille lennoille, mutta ei sisällä
-  CO2-tietoa (`co2_g: null`) ja tukee vain economy-luokkaa. Jos molemmat haut
-  epäonnistuvat, virhe on Googlen haun virhe.
+  Kiwi.comin julkista GraphQL-rajapintaa, jos Google ei palauta tuloksia. Jos myös
+  Kiwi epäonnistuu, työkalu kokeilee Ryanairin `farfnd`-rajapintaa ja komentorivillä
+  lopuksi valinnaista Playwright-varahakua. Varahaut palauttavat samat kentät ja
+  tukevat vain economy-luokkaa. Kiwi muodostaa varauslinkin yhdensuuntaisille
+  lennoille; Ryanair- ja selainvarahaku eivät muodosta sitä. CO2-tieto (`co2_g`) on
+  varahauissa `null`. Jos kaikki haut epäonnistuvat, virhe on Googlen haun virhe.
 - **Käyttöehdot.** Googlen ja Kiwi.comin sivujen automaattinen skreidaus on niiden
   käyttöehtojen vastaista. Käytä työkalua henkilökohtaisesti ja harvakseltaan, älä
   suurtehoisesti.
@@ -242,20 +247,24 @@ curl "http://127.0.0.1:8787/cdn-cgi/handler/scheduled?cron=0+6+*+*+*"
   yrittää kolme kertaa ja odottaa välissä 5 ja 10 sekuntia. Muut HTTP 4xx- ja
   5xx-vastaukset (esimerkiksi 400, 404, 500 ja 503) palauttavat rakennevirheen heti
   ilman uudelleenyritystä. Verkkoyhteysvirheet ja odottamattomat HTTP-vastaukset
-  siirtävät haun varahakuihin. Worker odottaa 12 sekuntia reittien välissä ja
-  pidempään eston (30 s) tai rate limitin (60 s) jälkeen.
+  siirtävät haun varahakuihin. Worker yrittää samalla tavalla kolme kertaa ja pitää
+  estona HTTP-vastauksia 401, 403 ja 451. Worker odottaa 12 sekuntia reittien
+  välissä ja pidempään eston (30 s) tai rate limitin (60 s) jälkeen.
 - **Varmistussivu ja tyhjä sovelluskuori (FLI:n tapa).** Jos Google palauttaa
   "Verifying..."-varmistussivun (`/sgsync`) tai tyhjän sovelluskuoren ilman
   lentorivejä, työkalu tyhjentää evästeet (uusi istunto) ja yrittää enintään kolme
   kertaa tauoilla 1 s ja 2 s. Testi 25.12.2026: Google palautti yhä tyhjän
   sovelluskuoren, joten evästeiden tyhjennys ei palauttanut Googlen tuloksia.
   Myös FLI-repo v0.11.1 itse antoi samasta syystä virheen (`no flights array at
-  inner[2]/[3]`). Siksi haku jatkuu edelleen Kiwi-varahakuun.
+  inner[2]/[3]`). Myös 27.12.2026 Google palautti tyhjän sovelluskuoren ja
+  verifying-sivun; Kiwi-varahaku palautti 30 vaihtoehtoa (halvin 71 EUR). Googlen
+  virhetila `errorHasStatus: true` palauttaa rakennevirheen heti ilman
+  uudelleenyritystä. Siksi haku jatkuu edelleen Kiwi-varahakuun.
 - **Vain yhdensuuntainen varauslinkki.** Menopaluun `varauslinkki` on `null`.
 - **Ei monivaiheisia (multi-city) hakuja.** `rakenna_params` tukee yhtä tai kahta
   matkasuuntaa.
 - **Ei suodattimia tuloksille.** Lentoyhtiö-, aikaikkuna- ja vaihtoaikasuodattimia ei
-  ole vielä toteutettu.
+  ole.
 - **Cloudflare Workers -ympäristö.** Googlen haku voi estää datakeskus-IP:t.
   Kiwi-varahaku on testattu oikeassa Cloudflare-ympäristössä, mutta Googlen haku voi
   silti epäonnistua. Testaa worker omalla tililläsi ennen tuotantoa.
@@ -285,18 +294,26 @@ virtuaalikoneesta kaikilla kokeilluilla profiileilla. Momondo ja KAYAK toimivat,
 ohitettiin. Pois jääneet kortit olivat mainoksia, tyhjiä tai hinnattomia rivejä.
 
 Skyscanner-parseri on testattu aiemmin pilviselaimella kerätyillä oikeilla
-tuloskorteilla: 11 korttia, 11 tulosta, halvin 62 EUR (Ryanair/easyJet). Samassa
-testissä korjattiin parseri: sivun valikkoteksti (esim. "Siirry tuloksen tietoihin")
-ei enää päädy lentoyhtiöksi, pelkillä isoilla kirjaimilla kirjoitetut lentoyhtiöt
-(KLM, SAS) tunnistetaan, eivätkä lentokenttäkoodit (HEL, BCN, AMS) tai hintaluokat
-(esim. "Economy Superlight" tai "Standard") tule lentoyhtiöiksi. Omatoimivaihtokorteissa
-"Useita" ja "Multiple airlines" eivät tule lentoyhtiönimeksi.
+tuloskorteilla: 11 korttia, 11 tulosta, halvin 62 EUR (Ryanair/easyJet).
+KAYAK/Momondo-parserin testeissä korjattiin, että sivun valikkoteksti (esim.
+"Siirry tuloksen tietoihin") ei päädy lentoyhtiöksi, pelkillä isoilla kirjaimilla
+kirjoitetut lentoyhtiöt (KLM, SAS) tunnistetaan, eivätkä lentokenttäkoodit (HEL,
+BCN, AMS) tai hintaluokat (esim. "Economy Superlight" tai "Standard") tule
+lentoyhtiöiksi. Omatoimivaihtokorteissa "Useita" ja "Multiple airlines" eivät tule
+lentoyhtiönimeksi. Sama valikkotekstien suodatus on nyt myös Skyscanner-parserissa.
 
 ## Jatkokehitysideoita
 
-- Suodattimet: lentoyhtiöt, lähtö- ja saapumisaikaikkuna, kesto ja vaihtoaikarajat.
-- Varauslinkki myös menopaluulle (vaatii paluulennon hakemisen erikseen).
-- CO2-tiedot ja muut matkustusluokat myös Kiwi-varahakuun.
+- Menopaluun varauslinkki (vaatii paluulennon tietojen hakemisen erikseen).
+- Yhteinen Googlen haku- ja virheluokittelufunktio komentoriville ja workerille,
+  jotta niiden käytös ei eroa vahingossa.
+- `Retry-After`-otsikon käyttö HTTP 429 -vastauksessa kiinteän 60 sekunnin odotuksen
+  sijaan, jos Google antaa otsikon.
+- Workerin hintahistoria: vertaa uutta halvinta hintaa edelliseen luonnokseen.
+- Selkeämpi virheilmoitus, jos `primp`-paketti puuttuu (ehdota
+  `pip install -r requirements.txt`).
+- Selainhaku: menopaluu ja useampi matkustaja.
+- CO2-tiedot ja muut matkustusluokat Kiwi-varahakuun.
 
 ## Lisenssi
 
