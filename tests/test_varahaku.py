@@ -1,9 +1,11 @@
 import asyncio
 import io
+import json
 import sys
 import types
 import unittest
 from contextlib import redirect_stdout
+from datetime import date, timedelta
 from unittest.mock import AsyncMock, patch
 
 import hae_lennot as h
@@ -26,14 +28,16 @@ if "workers" not in sys.modules:
 
 import worker
 
+TULEVA = (date.today() + timedelta(days=30)).isoformat()
+
 
 def tulos(hinta=100, vaihdot=0):
     return {
         "hinta": hinta,
         "valuutta": "EUR",
         "lennot_yht": "Finnair",
-        "lahto": "2027-02-10 08:00",
-        "saapuminen": "11:00",
+        "lahto": f"{TULEVA} 08:00",
+        "saapuminen": f"{TULEVA} 11:00",
         "kesto_min": 180,
         "vaihdot": vaihdot,
         "co2_g": None,
@@ -206,7 +210,7 @@ class WorkerVarahakuTest(unittest.TestCase):
         "id": 1,
         "origin": "HEL",
         "destination": "BCN",
-        "depart_date": "2027-02-10",
+        "depart_date": TULEVA,
         "return_date": None,
         "currency": "EUR",
         "language": "fi",
@@ -323,6 +327,49 @@ class WorkerVarahakuTest(unittest.TestCase):
                 with self.assertRaises(worker.EstoVirhe) as ctx:
                     self._aja(status=status, kiwi=[], ryanair=[])
                 self.assertIn(str(status), str(ctx.exception))
+
+    def _tallenna_virhe(self, kiwi, ryanair, status=403):
+        class FakeStmt:
+            def __init__(self, db):
+                self.db = db
+
+            def bind(self, *arvot):
+                self.db.arvot = arvot
+                return self
+
+            async def run(self):
+                return None
+
+        class FakeDB:
+            arvot = None
+
+            def prepare(self, sql):
+                return FakeStmt(self)
+
+        db = FakeDB()
+        with self.assertRaises(worker.EstoVirhe) as ctx:
+            self._aja(status=status, kiwi=kiwi, ryanair=ryanair)
+        asyncio.run(worker.tallenna_virhe(db, dict(self.RIVI), ctx.exception))
+        return json.loads(db.arvot[9])
+
+    def test_varahakujen_virheet_tallennetaan_result_jsoniin(self):
+        tiedot = self._tallenna_virhe(RuntimeError("Kiwi rikki"), [])
+        self.assertEqual(tiedot["virhe"], "esto")
+        self.assertIn("403", tiedot["viesti"])
+        self.assertEqual(
+            [v["lahde"] for v in tiedot["vaiheet"]],
+            ["google", "kiwi", "ryanair"],
+        )
+        self.assertEqual(tiedot["vaiheet"][0]["koodi"], "esto")
+        self.assertIn("403", tiedot["vaiheet"][0]["viesti"])
+        self.assertIn("Kiwi rikki", tiedot["vaiheet"][1]["viesti"])
+        self.assertEqual(tiedot["vaiheet"][2], {"lahde": "ryanair", "tulos": 0})
+
+    def test_ryanairin_virhe_tallennetaan_result_jsoniin(self):
+        tiedot = self._tallenna_virhe([], RuntimeError("Ryanair rikki"))
+        self.assertEqual(tiedot["vaiheet"][1], {"lahde": "kiwi", "tulos": 0})
+        self.assertEqual(tiedot["vaiheet"][2]["lahde"], "ryanair")
+        self.assertIn("Ryanair rikki", tiedot["vaiheet"][2]["viesti"])
 
     def test_virheellinen_reitti_antaa_syotevirheen_ilman_verkkoa(self):
         rivi = dict(self.RIVI, origin="XX")

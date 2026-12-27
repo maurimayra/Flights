@@ -48,6 +48,7 @@ def google_rivi(
     kohde_koodi="BCN",
     lahto_t=(7, 0),
     tulo_t=(12, 55),
+    tulo_pvm=(2027, 2, 10),
     kesto=475,
     co2=120000,
 ):
@@ -58,6 +59,7 @@ def google_rivi(
     yksi[10] = list(tulo_t)
     yksi[11] = kesto
     yksi[20] = [2027, 2, 10]
+    yksi[21] = list(tulo_pvm)
     yksi[22] = [lentoyhtio, lentonumero]
 
     flight = [None] * 23
@@ -82,7 +84,7 @@ class GoogleParserTest(unittest.TestCase):
         self.assertEqual(r["valuutta"], "EUR")
         self.assertEqual(r["lennot_yht"], "Finnair")
         self.assertEqual(r["lahto"], "2027-02-10 07:00")
-        self.assertEqual(r["saapuminen"], "12:55")
+        self.assertEqual(r["saapuminen"], "2027-02-10 12:55")
         self.assertEqual(r["kesto_min"], 475)
         self.assertEqual(r["vaihdot"], 0)
         self.assertEqual(r["co2_g"], 120000)
@@ -92,6 +94,22 @@ class GoogleParserTest(unittest.TestCase):
                 "https://www.google.com/travel/flights/booking?tfs="
             )
         )
+
+    def test_saapuminen_sisaltaa_saapumispaivan(self):
+        tulos = h.parsii(
+            google_html(
+                [
+                    google_rivi(
+                        lahto_t=(21, 45),
+                        tulo_t=(9, 5),
+                        tulo_pvm=(2027, 2, 11),
+                        kesto=680,
+                    )
+                ]
+            )
+        )
+        self.assertEqual(tulos[0]["lahto"], "2027-02-10 21:45")
+        self.assertEqual(tulos[0]["saapuminen"], "2027-02-11 09:05")
 
     def test_varauslinkki_saillyttaa_aikuiset_ja_luokan(self):
         tulos = h.parsii(
@@ -204,7 +222,7 @@ class KiwiJaRyanairParserTest(unittest.TestCase):
         self.assertEqual(r["lennot_yht"], "Ryanair/Wizz Air UK")
         self.assertEqual(r["lennot"], ["FR 9144", "W9 5361"])
         self.assertEqual(r["lahto"], "2027-02-10 21:45")
-        self.assertEqual(r["saapuminen"], "09:05")
+        self.assertEqual(r["saapuminen"], "2027-02-11 09:05")
         self.assertEqual(r["kesto_min"], 475)
         self.assertEqual(r["vaihdot"], 1)
         self.assertIsNone(r["co2_g"])
@@ -240,7 +258,7 @@ class KiwiJaRyanairParserTest(unittest.TestCase):
         self.assertEqual(r["lennot_yht"], "Ryanair")
         self.assertEqual(r["lennot"], ["FR 9144"])
         self.assertEqual(r["lahto"], "2027-02-10 21:45")
-        self.assertEqual(r["saapuminen"], "22:55")
+        self.assertEqual(r["saapuminen"], "2027-02-10 22:55")
         self.assertEqual(r["kesto_min"], 70)
         self.assertEqual(r["vaihdot"], 0)
         self.assertIsNone(r["varauslinkki"])
@@ -262,6 +280,18 @@ class SelainParserTest(unittest.TestCase):
         self.assertEqual(r["vaihdot"], 0)
         self.assertEqual(r["lennot_yht"], "Ryanair")
         self.assertEqual(r["hinta"], 85)
+        self.assertEqual(r["saapuminen"], "2027-02-10 10:45")
+
+    def test_skyscanner_saapumispaiva_siirtyy_kortin_merkista(self):
+        teksti = (
+            "Ryanair\n"
+            "klo 23:50 - klo 09:05+1\n"
+            "kestää 9 tuntia 15 minuuttia\n"
+            "1 vaihto\n"
+            "85 €"
+        )
+        tulos = s.parsii_skyscanner([teksti], "2027-02-10")
+        self.assertEqual(tulos[0]["saapuminen"], "2027-02-11 09:05")
 
     def test_skyscanner_valikkoteksti_ei_ole_lentoyhtio(self):
         teksti = (
@@ -304,6 +334,7 @@ class SelainParserTest(unittest.TestCase):
         self.assertEqual(r["hinta"], 148)
         self.assertEqual(r["kesto_min"], 355)
         self.assertEqual(r["vaihdot"], 0)
+        self.assertEqual(r["saapuminen"], "2027-02-10 12:55")
 
     def test_momondo_useita_ei_ole_lentoyhtio(self):
         teksti = (
@@ -332,6 +363,7 @@ class SelainParserTest(unittest.TestCase):
         self.assertEqual(r["hinta"], 105)
         self.assertEqual(r["vaihdot"], 2)
         self.assertEqual(r["kesto_min"], 835)
+        self.assertEqual(r["saapuminen"], "2027-02-11 12:45")
 
     def test_kayak_multiple_airlines_ei_ole_lentoyhtio(self):
         teksti = (
@@ -362,7 +394,7 @@ class SelainParserTest(unittest.TestCase):
         self.assertEqual(r["vaihdot"], 2)
         self.assertEqual(r["kesto_min"], 835)
         self.assertEqual(r["lahto"], "2027-02-10 23:50")
-        self.assertEqual(r["saapuminen"], "12:45")
+        self.assertEqual(r["saapuminen"], "2027-02-11 12:45")
 
     def test_hinnan_tuhaterottimet(self):
         self.assertEqual(s._hinta_tekstista("1 027 €"), (1027, "EUR"))
