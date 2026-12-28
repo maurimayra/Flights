@@ -203,6 +203,18 @@ class SelainVarahakuTest(unittest.TestCase):
         self.assertEqual(tulos_lista, kayak)
         hae_kayak.assert_called_once()
 
+    def test_max_stops_ei_hyvaksy_tuntematonta_vaihtomaaraa(self):
+        tuntematon = tulos(56, vaihdot=None)
+        kayak = [tulos(61, vaihdot=0)]
+        with (
+            patch.object(s, "hae_skyscanner", return_value=[]),
+            patch.object(s, "hae_momondo", return_value=[tuntematon]),
+            patch.object(s, "hae_kayak", return_value=kayak) as hae_kayak,
+        ):
+            tulos_lista = s.hae_selain("HEL", "BCN", "2027-02-10", max_stops=0)
+        self.assertEqual(tulos_lista, kayak)
+        hae_kayak.assert_called_once()
+
     def test_kaikki_tyhjat_nostaa_virheen(self):
         with (
             patch.object(s, "hae_skyscanner", return_value=[]),
@@ -338,11 +350,53 @@ class WorkerVarahakuTest(unittest.TestCase):
                 return FakeStmt(self)
 
         db = FakeDB()
-        asyncio.run(worker.tallenna_luonnos(db, dict(self.RIVI), [self.TULOS]))
+        kelvoton = dict(
+            self.TULOS,
+            hinta=50,
+            julkaisukelpoinen=False,
+            puutteet=["osat"],
+        )
+        asyncio.run(
+            worker.tallenna_luonnos(db, dict(self.RIVI), [kelvoton, self.TULOS])
+        )
         tallennettu = json.loads(db.arvot[9])
+        self.assertEqual(len(tallennettu), 2)
         self.assertEqual(tallennettu[0]["lahde"], "google")
-        self.assertTrue(tallennettu[0]["julkaisukelpoinen"])
-        self.assertEqual(tallennettu[0]["osat"][0]["lahto_koodi"], "HEL")
+        self.assertFalse(tallennettu[0]["julkaisukelpoinen"])
+        self.assertTrue(tallennettu[1]["julkaisukelpoinen"])
+        self.assertEqual(tallennettu[1]["osat"][0]["lahto_koodi"], "HEL")
+        self.assertEqual(db.arvot[7], 75)
+        self.assertEqual(db.arvot[8], 1)
+
+    def test_tallenna_luonnos_ilman_julkaisukelpoisia(self):
+        class FakeStmt:
+            def __init__(self, db):
+                self.db = db
+
+            def bind(self, *arvot):
+                self.db.arvot = arvot
+                return self
+
+            async def run(self):
+                return None
+
+        class FakeDB:
+            arvot = None
+
+            def prepare(self, sql):
+                return FakeStmt(self)
+
+        db = FakeDB()
+        kelvoton = dict(
+            self.TULOS,
+            julkaisukelpoinen=False,
+            puutteet=["osat"],
+        )
+        asyncio.run(worker.tallenna_luonnos(db, dict(self.RIVI), [kelvoton]))
+        self.assertEqual(db.arvot[7], "")
+        self.assertEqual(db.arvot[8], 0)
+        tallennettu = json.loads(db.arvot[9])
+        self.assertFalse(tallennettu[0]["julkaisukelpoinen"])
 
     def test_kiwi_tyhja_jatkaa_ryanairiin(self):
         tulos_lista, kutsut = self._aja(
