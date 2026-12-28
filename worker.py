@@ -302,9 +302,35 @@ async def hae_ryanair_worker(rivi: dict) -> list[dict]:
     return hae_lennot.parsii_ryanair(teksti, rivi["currency"], rivi["language"], True)
 
 
+def _julkaisukelpoiset(lennot: list[dict]) -> list[dict]:
+    """Palauta vain julkaisukelpoiset tulokset."""
+    return [
+        x
+        for x in lennot
+        if isinstance(x, dict) and x.get("julkaisukelpoinen") is True
+    ]
+
+
+def _halvin_hinta(lennot: list[dict]):
+    hinnat = [
+        x["hinta"]
+        for x in lennot
+        if isinstance(x, dict)
+        and isinstance(x.get("hinta"), (int, float))
+        and not isinstance(x.get("hinta"), bool)
+    ]
+    return min(hinnat, default=None)
+
+
 async def tallenna_luonnos(db, rivi: dict, lennot: list[dict]) -> None:
-    """Tallenna hakutulos luonnoksena (status='draft') D1:een."""
-    halvin = min((x["hinta"] for x in lennot), default=None)
+    """Tallenna hakutulos luonnoksena (status='draft') D1:een.
+
+    cheapest_price ja result_count lasketaan vain julkaisukelpoisista
+    tuloksista. Kaikki tulokset, myös julkaisukelvottomat, tallennetaan
+    result_json-kenttaan.
+    """
+    kelvolliset = _julkaisukelpoiset(lennot)
+    halvin = _halvin_hinta(kelvolliset)
     arvot = (
         rivi["id"],
         "draft",
@@ -314,7 +340,7 @@ async def tallenna_luonnos(db, rivi: dict, lennot: list[dict]) -> None:
         rivi["return_date"] or "",
         rivi["currency"],
         halvin if halvin is not None else "",
-        len(lennot),
+        len(kelvolliset),
         json.dumps(lennot, ensure_ascii=False),
     )
     await db.prepare(TALLENNA_SQL).bind(*arvot).run()
@@ -378,5 +404,10 @@ class Default(WorkerEntrypoint):
                 continue
 
             await tallenna_luonnos(db, rivi, lennot)
-            halvin = min((x["hinta"] for x in lennot), default=None)
-            print(f"Reitti {nimi}: {len(lennot)} vaihtoehtoa, halvin {halvin} -> luonnos D1:een")
+            kelvolliset = _julkaisukelpoiset(lennot)
+            halvin = _halvin_hinta(kelvolliset)
+            print(
+                f"Reitti {nimi}: {len(lennot)} vaihtoehtoa "
+                f"({len(kelvolliset)} julkaisukelpoista), halvin {halvin} "
+                "-> luonnos D1:een"
+            )

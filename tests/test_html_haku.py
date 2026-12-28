@@ -15,12 +15,19 @@ class HaeHtmlSyncTest(unittest.TestCase):
     def _kelvollinen_html(self):
         return (
             '<html><script class="ds:1">data:'
-            + ("x" * 1200)
+            + '[null,null,null,[[["rivi"]]]]'
             + ", sideChannel</script></html>"
         )
 
     def _tyhja_sovelluskuori(self):
         return '<html><script class="ds:1">data:[{},{}]</script></html>'
+
+    def _pitka_tyhja_sovelluskuori(self):
+        return (
+            '<html><script class="ds:1">data:[null,null,{"x":"'
+            + ("x" * 1200)
+            + '"}]</script></html>'
+        )
 
     def _varmistussivu(self):
         return '<html><body>Verifying... <a href="/sgsync">Continue</a></body></html>'
@@ -117,6 +124,14 @@ class HaeHtmlSyncTest(unittest.TestCase):
             [self._vastaus(200, self._varmistussivu())] * 3
         )
         self.assertIsInstance(tulos, h.VarmistusVirhe)
+        self._tarkista_kutsut(asiakkaat, 3)
+        self.assertEqual(tauot, [1, 2])
+
+    def test_pitka_tyhja_sovelluskuori_yrittaa_uudelleen(self):
+        tulos, asiakkaat, tauot = self._aja(
+            [self._vastaus(200, self._pitka_tyhja_sovelluskuori())] * 3
+        )
+        self.assertIsInstance(tulos, h.TyhjaKuoriVirhe)
         self._tarkista_kutsut(asiakkaat, 3)
         self.assertEqual(tauot, [1, 2])
 
