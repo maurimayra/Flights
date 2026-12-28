@@ -372,7 +372,7 @@ curl "http://127.0.0.1:8787/cdn-cgi/handler/scheduled?cron=0+6+*+*+*"
   Kiwi-varahaku on testattu oikeassa Cloudflare-ympäristössä, mutta Googlen haku voi
   silti epäonnistua. Testaa worker omalla tililläsi ennen tuotantoa.
 
-## Playwright-varahaun testit (25.12.2026)
+## Playwright-varahaun testit (25.12.2026 ja 28.12.2026)
 
 Selainhaku käyttää tavallista Chromium-profiilia: selain käynnistyy ilman
 automaatioliitteitä, käyttäjätunniste vastaa selaimen oikeaa Chrome-versiota,
@@ -395,6 +395,16 @@ Skyscanner ohjasi sekä hakusivun että etusivun PerimeterX-captchaan tästä
 virtuaalikoneesta kaikilla kokeilluilla profiileilla. Momondo ja KAYAK toimivat, ja
 `hae_selain` palautti molemmilla reiteillä 50 tulosta Momondosta, kun Skyscanner
 ohitettiin. Pois jääneet kortit olivat mainoksia, tyhjiä tai hinnattomia rivejä.
+
+Oikea Playwright-ajo 28.12.2026 virtuaalikoneesta (Momondo):
+
+| Reitti | Sivu | Kortit | Tulokset | Halvin |
+| --- | --- | ---: | ---: | --- |
+| HEL–BCN 10.2.2027 | Momondo | 58 | 50 | 53 EUR, Ryanair/Wizz Air |
+
+Kaikki 50 tulosta olivat julkaisukelvottomia, koska Momondon kortin tekstistä ei
+saada jalkojen tietoja: `osat` on tyhjä ja `puutteet` sisältää `osat`. Haku kesti
+noin 15 sekuntia.
 
 Skyscanner-parseri on testattu aiemmin pilviselaimella kerätyillä oikeilla
 tuloskorteilla: 11 korttia, 11 tulosta, halvin 62 EUR (Ryanair/easyJet).
