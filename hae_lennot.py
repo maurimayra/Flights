@@ -18,6 +18,7 @@ from urllib.parse import urlencode
 
 from tulokset import (
     _aika_pvm_sta,
+    _jalkojen_kesto,
     _haettuaika,
     _kiwi_jalka,
     _lentojalka,
@@ -342,10 +343,22 @@ def rakenna_varauslinkki(
     return "https://www.google.com/travel/flights/booking?" + query
 
 
-def _parse_aika(arvo) -> tuple[int, int]:
+def _parse_aika(arvo) -> tuple[int, int] | None:
     """Aika on [tunti, minuutti], jossa nolla voi puuttua kummasta kohdasta tahansa."""
-    täyte = [*(arvo or []), None, None]
-    return (täyte[0] or 0, täyte[1] or 0)
+    if not isinstance(arvo, (list, tuple)):
+        return None
+    täyte = [*arvo, None, None]
+    tunti = 0 if täyte[0] is None else täyte[0]
+    minuutti = 0 if täyte[1] is None else täyte[1]
+    if (
+        isinstance(tunti, bool)
+        or isinstance(minuutti, bool)
+        or not isinstance(tunti, int)
+        or not isinstance(minuutti, int)
+        or not (0 <= tunti <= 23 and 0 <= minuutti <= 59)
+    ):
+        return None
+    return (tunti, minuutti)
 
 
 def _syy_tyhjasta(html: str) -> HakuVirhe:
@@ -436,28 +449,45 @@ def parsii(
 
             osat = []
             for single_flight in flight[2]:
+                if not isinstance(single_flight, (list, tuple)):
+                    continue
                 lentotiedot = single_flight[22] if len(single_flight) > 22 else None
-                lentotiedot = lentotiedot or []
+                if not isinstance(lentotiedot, (list, tuple)):
+                    lentotiedot = []
                 koodi = lentotiedot[0] if len(lentotiedot) > 0 and lentotiedot[0] else ""
                 numero = (
                     lentotiedot[1]
                     if len(lentotiedot) > 1 and lentotiedot[1] is not None
                     else ""
                 )
-                kesto = single_flight[11]
+                kesto = single_flight[11] if len(single_flight) > 11 else None
+                if isinstance(kesto, bool) or not isinstance(kesto, (int, float)):
+                    kesto = 0
+                lahto_pvm = single_flight[20] if len(single_flight) > 20 else None
+                saapumis_pvm = single_flight[21] if len(single_flight) > 21 else None
+                lahto_koodi = single_flight[3] if len(single_flight) > 3 else ""
+                kohde_koodi = single_flight[6] if len(single_flight) > 6 else ""
                 osat.append(
                     {
-                        "lahto_aika": _parse_aika(single_flight[8]),
-                        "lahto_pvm": tuple(single_flight[20]),
-                        "saapumis_pvm": (
-                            tuple(single_flight[21])
-                            if len(single_flight) > 21 and single_flight[21]
+                        "lahto_aika": _parse_aika(
+                            single_flight[8] if len(single_flight) > 8 else None
+                        ),
+                        "lahto_pvm": (
+                            tuple(lahto_pvm)
+                            if isinstance(lahto_pvm, (list, tuple))
                             else ()
                         ),
-                        "saapuminen_aika": _parse_aika(single_flight[10]),
-                        "kesto": kesto if isinstance(kesto, (int, float)) else 0,
-                        "lahto_koodi": single_flight[3] or "",
-                        "kohde_koodi": single_flight[6] or "",
+                        "saapumis_pvm": (
+                            tuple(saapumis_pvm)
+                            if isinstance(saapumis_pvm, (list, tuple))
+                            else ()
+                        ),
+                        "saapuminen_aika": _parse_aika(
+                            single_flight[10] if len(single_flight) > 10 else None
+                        ),
+                        "kesto": kesto,
+                        "lahto_koodi": lahto_koodi or "",
+                        "kohde_koodi": kohde_koodi or "",
                         "lentoyhtio": str(koodi),
                         "lentonumero": str(numero),
                     }
@@ -485,12 +515,10 @@ def parsii(
 
             eka = osat[0]
             vika = osat[-1]
-            aika = eka["lahto_aika"]
-            tulo_aika = vika["saapuminen_aika"]
-            pvm_teksti = _pvm_muoto(eka["lahto_pvm"]) or ""
-            tulo_pvm_teksti = _pvm_muoto(vika["saapumis_pvm"])
-            if tulo_pvm_teksti is None:
-                continue
+            lahto_teksti = _aika_pvm_sta(eka["lahto_pvm"], eka["lahto_aika"])
+            saapumis_teksti = _aika_pvm_sta(
+                vika["saapumis_pvm"], vika["saapuminen_aika"]
+            )
             lennot = [
                 f"{o['lentoyhtio']} {o['lentonumero']}".strip()
                 for o in osat
@@ -515,6 +543,7 @@ def parsii(
 
             menopaluu = None
             vaihdot = len(jalat) - 1
+            kesto_min = _jalkojen_kesto(jalat) if yhdensuunta else 0
             if not yhdensuunta:
                 jako = _menopaluun_jako(jalat, kohde)
                 if jako is not None:
@@ -522,6 +551,15 @@ def parsii(
                     paluu_jalat = jalat[jako:]
                     menopaluu = {"meno": meno, "paluu": paluu_jalat}
                     vaihdot = max(len(meno) - 1, len(paluu_jalat) - 1)
+                    kesto_min = _jalkojen_kesto(meno) + _jalkojen_kesto(paluu_jalat)
+            if kesto_min <= 0:
+                google_kesto = flight[9] if len(flight) > 9 else None
+                if (
+                    isinstance(google_kesto, (int, float))
+                    and not isinstance(google_kesto, bool)
+                    and google_kesto > 0
+                ):
+                    kesto_min = google_kesto
             if yhdensuunta:
                 omatoimivaihto = False if len(jalat) == 1 else None
             elif menopaluu is not None:
@@ -544,9 +582,9 @@ def parsii(
                         "hinta": price,
                         "valuutta": valuutta,
                         "lennot_yht": "/".join(str(a) for a in airlines if a),
-                        "lahto": f"{pvm_teksti} {aika[0]:02d}:{aika[1]:02d}".strip(),
-                        "saapuminen": f"{tulo_pvm_teksti} {tulo_aika[0]:02d}:{tulo_aika[1]:02d}",
-                        "kesto_min": eka["kesto"],
+                        "lahto": lahto_teksti,
+                        "saapuminen": saapumis_teksti,
+                        "kesto_min": kesto_min,
                         "vaihdot": vaihdot,
                         "co2_g": carbon,
                         "lennot": lennot,
@@ -725,7 +763,22 @@ def _on_hakutulos(html: str) -> bool:
     osuma = _SCRIPT_HAKU.search(html)
     if osuma is None:
         return False
-    return len(osuma.group(1)) > 1000 and "errorHasStatus: true" not in osuma.group(1)
+    body = osuma.group(1)
+    if "errorHasStatus: true" in body:
+        return False
+    data_osuma = _DATA_HAKU.search(body)
+    if data_osuma is not None:
+        data = data_osuma.group(1)
+    elif "data:" in body:
+        data = body.split("data:", 1)[1].rsplit(",", 1)[0]
+    else:
+        return False
+    try:
+        payload = json.loads(data)
+        rivit = payload[3][0]
+    except (IndexError, TypeError, KeyError, ValueError):
+        return False
+    return isinstance(rivit, list)
 
 
 def _hae_html_sync(params: dict[str, str]) -> str:
@@ -931,21 +984,45 @@ def main() -> int:
         return 0
 
     jarjestetyt = sorted(lennot, key=lambda y: y["hinta"])
-    print(
-        f"{len(lennot)} vaihtoehtoa, halvin {jarjestetyt[0]['hinta']} "
-        f"{jarjestetyt[0]['valuutta']}\n"
-    )
+    julkaisukelpoiset = [
+        x for x in jarjestetyt if x.get("julkaisukelpoinen") is True
+    ]
+    if julkaisukelpoiset:
+        halvin = julkaisukelpoiset[0]
+        print(
+            f"{len(lennot)} vaihtoehtoa, halvin {halvin['hinta']} "
+            f"{halvin['valuutta']}\n"
+        )
+    else:
+        print(f"{len(lennot)} vaihtoehtoa, ei julkaisukelpoisia tuloksia\n")
     for x in jarjestetyt:
         numerot = ", ".join(x.get("lennot") or [])
-        vaihdot = "1 vaihto" if x["vaihdot"] == 1 else f"{x['vaihdot']} vaihtoa"
+        vaihdot_arvo = x.get("vaihdot")
+        if vaihdot_arvo is None:
+            vaihdot = "vaihdot tuntematon"
+        elif vaihdot_arvo == 1:
+            vaihdot = "1 vaihto"
+        else:
+            vaihdot = f"{vaihdot_arvo} vaihtoa"
         rivi = (
             f"{x['hinta']:>7} {x['valuutta']}  {x['lahto']}  {x['kesto_min']:>4} min  "
             f"{vaihdot}  {x['lennot_yht']}"
         )
         if numerot:
             rivi += f"  {numerot}"
+        if x.get("julkaisukelpoinen") is not True:
+            puutteet = x.get("puutteet") or []
+            lisays = ", ".join(str(p) for p in puutteet)
+            rivi += "  (julkaisukelvoton" + (f": {lisays}" if lisays else "") + ")"
         print(rivi)
-    halvin_linkki = jarjestetyt[0].get("varauslinkki")
+    halvin_linkki = next(
+        (
+            x.get("varauslinkki")
+            for x in julkaisukelpoiset
+            if x.get("varauslinkki")
+        ),
+        None,
+    )
     if halvin_linkki:
         print(f"\nVarauslinkki (halvin): {halvin_linkki}")
     return 0
