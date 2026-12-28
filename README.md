@@ -112,6 +112,9 @@ Varauslinkki (halvin): https://www.google.com/travel/flights/booking?tfs=...
 ```
 
 Aika, kesto, lentonumerot ja vaihtoehtojen määrä ovat esimerkkejä muodosta.
+Komentorivin taulukkotuloste merkitsee julkaisukelvottomat rivit tekstillä
+`(julkaisukelvoton: ...)` ja valitsee halvimman hinnan sekä varauslinkin vain
+julkaisukelpoisista tuloksista.
 
 JSON-tulosteessa jokaisella vaihtoehdolla on nämä kentät:
 
@@ -161,7 +164,10 @@ JSON-tulosteessa jokaisella vaihtoehdolla on nämä kentät:
 
 - `lahto` ja `saapuminen` ovat paikallista aikaa muodossa `YYYY-MM-DD HH:MM`.
   `saapuminen` sisältää saapumispäivän, joten yölennot näkyvät seuraavan päivän
-  päivämäärällä.
+  päivämäärällä. Jos aika tai päivämäärä puuttuu lähteestä, kenttä on tyhjä ja tulos
+  merkitään julkaisukelvottomaksi.
+- `kesto_min` on koko matkan aika minuutteina: lennot ja vaihdot. Menopaluulla se on
+  meno- ja paluusuunnan yhteenlaskettu aika.
 - `lennot` sisältää jokaisen lennon numeron muodossa `yhtiö numero`.
 - `varauslinkki` on suora linkki varaussivulle. Se muodostetaan vain yhdensuuntaisille
   hauille, koska menopaluun paluulentoja ei ole hakutuloksessa. Linkki säilyttää
@@ -211,9 +217,13 @@ GitHub Actions ajaa samat testit jokaisesta pushista ja vetopyynnöstä
 `worker.py` hakee `routes`-taulun aktiiviset reitit D1:stä, hakee niiden hinnat ja
 tallentaa tuloksen `drafts`-tauluun (`status = 'draft'`, `result_json` sisältää samat
 kentät kuin komentorivin JSON, mukaan lukien `lennot`, `varauslinkki`, `lahde`,
-`haettu`, `osat`, `menopaluu`, `julkaisukelpoinen` ja `puutteet`). Worker tallentaa
+`haettu`, `hinnan_ika_min`, `omatoimivaihto`, `lahto_koodi`, `kohde_koodi`, `osat`,
+`menopaluu`, `julkaisukelpoinen` ja `puutteet`). Worker tallentaa
 luonnokseen myös julkaisukelvottomat tulokset, jotta raakadata ei katoa. Jatkokäsittelyn
-pitää jättää ne julkaisematta `julkaisukelpoinen`-kentän perusteella. Jos Googlen
+pitää jättää ne julkaisematta `julkaisukelpoinen`-kentän perusteella. `cheapest_price`
+ja `result_count` lasketaan vain julkaisukelpoisista tuloksista; jos yhtään
+julkaisukelpoista tulosta ei ole, `result_count` on 0 ja `cheapest_price` on `null`.
+Jos Googlen
 haku epäonnistuu tai palauttaa tyhjän tuloksen, worker kokeilee Kiwi-varahakua ja sen
 jälkeen Ryanair-varahakua ennen virheen tallentamista. Myös tyhjä Kiwi- tai
 Ryanair-tulos siirtää seuraavaan varahakuun. Jos kaikki haut epäonnistuvat, tallennettu
@@ -321,7 +331,9 @@ curl "http://127.0.0.1:8787/cdn-cgi/handler/scheduled?cron=0+6+*+*+*"
   selainhaussa. `lennot` on tyhjä lista eikä `varauslinkki`-linkkiä muodosteta, koska
   sivun tekstistä ei saada lentonumeroita eikä jalkojen tietoja. Siksi selainhaun
   tulokset ovat julkaisukelvottomia (`julkaisukelpoinen: false`, ja `puutteet`
-  sisältää `osat`). `lahto_koodi` ja `kohde_koodi` tulevat hakupyynnöstä.
+  sisältää `osat`). Jos kortista ei saada vaihtojen määrää, `vaihdot` on `null`,
+  `puutteet` sisältää myös `vaihdot` ja `max_stops` ohittaa tuloksen.
+  `lahto_koodi` ja `kohde_koodi` tulevat hakupyynnöstä.
   `omatoimivaihto` on `true`, jos kortin teksti kertoo omatoimivaihdosta, muuten
   `false`. `saapuminen` sisältää päivämäärän, joka
   lasketaan kortin päiväsiirtymästä (`+1`) tai kellonaikojen perusteella. `co2_g` on
