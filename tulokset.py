@@ -1,7 +1,8 @@
 """Lentotulosten yhteiset kentät ja varahakujen parserit."""
 import json
+import math
 import re
-from datetime import datetime, timezone
+from datetime import date, datetime, timezone
 
 
 def utc_aikaleima() -> str:
@@ -39,16 +40,33 @@ def _haettuaika(haettu=None) -> str:
 
 
 def _pvm_muoto(pvm) -> str | None:
-    if not pvm or len(pvm) < 3 or any(x is None for x in pvm[:3]):
+    if not isinstance(pvm, (list, tuple)) or len(pvm) < 3:
         return None
-    return f"{pvm[0]:04d}-{pvm[1]:02d}-{pvm[2]:02d}"
+    osat = pvm[:3]
+    if not all(isinstance(x, int) and not isinstance(x, bool) for x in osat):
+        return None
+    try:
+        return date(osat[0], osat[1], osat[2]).isoformat()
+    except ValueError:
+        return None
 
 
 def _aika_pvm_sta(pvm, aika) -> str:
     pvm_teksti = _pvm_muoto(pvm)
-    if not pvm_teksti:
+    if not pvm_teksti or aika is None:
         return ""
-    return f"{pvm_teksti} {aika[0]:02d}:{aika[1]:02d}"
+    if not isinstance(aika, (list, tuple)) or len(aika) < 2:
+        return ""
+    tunti, minuutti = aika[0], aika[1]
+    if (
+        isinstance(tunti, bool)
+        or isinstance(minuutti, bool)
+        or not isinstance(tunti, int)
+        or not isinstance(minuutti, int)
+        or not (0 <= tunti <= 23 and 0 <= minuutti <= 59)
+    ):
+        return ""
+    return f"{pvm_teksti} {tunti:02d}:{minuutti:02d}"
 
 
 def _kelvollinen_koodi(arvo) -> bool:
@@ -74,6 +92,29 @@ def _aikaero_min(lahto: str, saapuminen: str) -> int:
     return max(0, ero)
 
 
+def _jalkojen_kesto(jalat) -> int:
+    """Laske jalkojen matka-aika minuutteina: lennot ja vaihdot yhteensa."""
+    if not isinstance(jalat, (list, tuple)) or not jalat:
+        return 0
+    yhteensa = 0
+    for i, jalka in enumerate(jalat):
+        if not isinstance(jalka, dict):
+            continue
+        kesto = jalka.get("kesto_min")
+        if (
+            isinstance(kesto, (int, float))
+            and not isinstance(kesto, bool)
+            and kesto > 0
+        ):
+            yhteensa += int(round(kesto))
+        if i > 0:
+            edellinen = jalat[i - 1] if isinstance(jalat[i - 1], dict) else {}
+            yhteensa += _aikaero_min(
+                edellinen.get("saapuminen", ""), jalka.get("lahto", "")
+            )
+    return yhteensa
+
+
 def _lentojalka(
     lahto_koodi,
     kohde_koodi,
@@ -91,7 +132,7 @@ def _lentojalka(
     else:
         try:
             kesto = int(round(float(kesto_min)))
-        except (TypeError, ValueError):
+        except (TypeError, ValueError, OverflowError):
             kesto = 0
     if kesto <= 0:
         kesto = _aikaero_min(lahto_teksti, saapumis_teksti)
@@ -120,17 +161,29 @@ def _kesto_sekunneista(arvo) -> int:
         sekunnit = float(arvo)
     except (TypeError, ValueError):
         return 0
-    if sekunnit <= 0:
+    if not math.isfinite(sekunnit) or sekunnit <= 0:
         return 0
     return int(round(sekunnit / 60))
 
 
 def _kiwi_jalka(segmentti: dict) -> dict:
+    if not isinstance(segmentti, dict):
+        segmentti = {}
     src = segmentti.get("source") or {}
     dst = segmentti.get("destination") or {}
+    if not isinstance(src, dict):
+        src = {}
+    if not isinstance(dst, dict):
+        dst = {}
     src_st = src.get("station") or {}
     dst_st = dst.get("station") or {}
+    if not isinstance(src_st, dict):
+        src_st = {}
+    if not isinstance(dst_st, dict):
+        dst_st = {}
     carrier = segmentti.get("carrier") or {}
+    if not isinstance(carrier, dict):
+        carrier = {}
     lahto = _teksti_aika(src.get("localTime"))
     saapuminen = _teksti_aika(dst.get("localTime"))
     kesto = _kesto_sekunneista(segmentti.get("duration"))
@@ -145,6 +198,18 @@ def _kiwi_jalka(segmentti: dict) -> dict:
         carrier.get("code") or "",
         segmentti.get("code") or "",
     )
+
+
+def _kelvollinen_aikaleima(arvo) -> bool:
+    if not isinstance(arvo, str):
+        return False
+    if re.fullmatch(r"\d{4}-\d{2}-\d{2}T\d{2}:\d{2}:\d{2}Z", arvo) is None:
+        return False
+    try:
+        datetime.strptime(arvo, "%Y-%m-%dT%H:%M:%SZ")
+    except ValueError:
+        return False
+    return True
 
 
 def merkitse_julkaisukelpoisuus(tulos: dict, vaadi_paluu: bool = False) -> dict:
@@ -163,13 +228,8 @@ def merkitse_julkaisukelpoisuus(tulos: dict, vaadi_paluu: bool = False) -> dict:
         if not isinstance(arvo, str) or not arvo.strip():
             lisaa(kentta)
     haettu = tulos.get("haettu")
-    if not isinstance(haettu, str) or not haettu:
+    if not _kelvollinen_aikaleima(haettu):
         lisaa("haettu")
-    else:
-        try:
-            datetime.fromisoformat(haettu.replace("Z", "+00:00"))
-        except ValueError:
-            lisaa("haettu")
     for kentta in ("lahto", "saapuminen"):
         if not _kelvollinen_aika(tulos.get(kentta)):
             lisaa(kentta)
@@ -244,17 +304,24 @@ def _menopaluun_jako(jalat: list[dict], kohde: str | None) -> int | None:
 def _kiwi_segmentit(sector) -> list[dict]:
     if not isinstance(sector, dict):
         return []
-    return [
-        x.get("segment") or {}
-        for x in (sector.get("sectorSegments") or [])
-        if isinstance(x, dict)
-    ]
+    segmentit = []
+    for x in sector.get("sectorSegments") or []:
+        if not isinstance(x, dict):
+            continue
+        segmentti = x.get("segment")
+        segmentit.append(segmentti if isinstance(segmentti, dict) else {})
+    return segmentit
 
 
 def _kiwi_hinta(it: dict):
     try:
-        amount = float(it["price"]["amount"])
+        raaka = it["price"]["amount"]
+        if isinstance(raaka, bool):
+            return None
+        amount = float(raaka)
     except (KeyError, TypeError, ValueError):
+        return None
+    if not math.isfinite(amount):
         return None
     return int(amount) if amount.is_integer() else amount
 
@@ -284,14 +351,17 @@ def parsii_kiwi(
 
     virheet = vastaus.get("errors")
     if virheet:
-        eka = virheet[0]
+        eka = virheet[0] if isinstance(virheet, list) else virheet
         viesti = eka.get("message") if isinstance(eka, dict) else eka
         raise RakenneVirhe(f"Kiwi-varahaku palautti virheen: {viesti}")
 
     avain = "onewayItineraries" if yhdensuunta else "returnItineraries"
-    osio = (vastaus.get("data") or {}).get(avain) or {}
-    if osio.get("__typename") != "Itineraries":
-        viesti = osio.get("error") or "tuntematon virhe"
+    data = vastaus.get("data")
+    osio = data.get(avain) if isinstance(data, dict) else None
+    if not isinstance(osio, dict) or osio.get("__typename") != "Itineraries":
+        viesti = (
+            osio.get("error") if isinstance(osio, dict) else None
+        ) or "tuntematon virhe"
         raise RakenneVirhe(f"Kiwi-varahaku epäonnistui: {viesti}")
 
     tulos = []
@@ -364,7 +434,7 @@ def parsii_kiwi(
 
         try:
             kesto_min = int(round(float(it.get("duration") or 0) / 60))
-        except (TypeError, ValueError):
+        except (TypeError, ValueError, OverflowError):
             kesto_min = 0
         if yhdensuunta:
             vaihdot = len(osat) - 1
@@ -375,6 +445,13 @@ def parsii_kiwi(
             ulos_jalat = [_kiwi_jalka(s) for s in ulos]
             paluu_jalat = [_kiwi_jalka(s) for s in paluu_osat]
         jalat = ulos_jalat + paluu_jalat
+        if kesto_min <= 0:
+            if yhdensuunta:
+                kesto_min = _jalkojen_kesto(ulos_jalat)
+            else:
+                kesto_min = (
+                    _jalkojen_kesto(ulos_jalat) + _jalkojen_kesto(paluu_jalat)
+                )
         menopaluu = (
             None
             if yhdensuunta
@@ -452,10 +529,17 @@ def parsii_ryanair(
         out = rivi.get("outbound")
         if not isinstance(out, dict):
             continue
-        hinta_raaka = (out.get("price") or {}).get("value")
+        hinta_osio = out.get("price")
+        hinta_raaka = (
+            hinta_osio.get("value") if isinstance(hinta_osio, dict) else None
+        )
+        if isinstance(hinta_raaka, bool):
+            continue
         try:
             hinta = float(hinta_raaka)
         except (TypeError, ValueError):
+            continue
+        if not math.isfinite(hinta):
             continue
         if hinta.is_integer():
             hinta = int(hinta)
@@ -473,7 +557,7 @@ def parsii_ryanair(
                     / 60
                 )
             )
-        except ValueError:
+        except (TypeError, ValueError):
             kesto_min = 0
 
         lento_nro = str(out.get("flightNumber") or "")

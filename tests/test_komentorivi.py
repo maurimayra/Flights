@@ -159,6 +159,51 @@ class KomentoriviTest(unittest.TestCase):
                 if maara == 1:
                     self.assertNotIn("1 vaihtoa", rivi)
 
+    def test_halvin_ja_varauslinkki_vain_julkaisukelpoisista(self):
+        kelvoton = dict(
+            self.TULOS,
+            hinta=10,
+            vaihdot=None,
+            julkaisukelpoinen=False,
+            puutteet=["osat", "vaihdot"],
+        )
+        kelvollinen = dict(
+            self.TULOS, varauslinkki="https://www.google.com/travel/flights/booking?tfs=x"
+        )
+        koodi, out, err = self._aja(
+            ["HEL", "BCN", "2027-03-05"],
+            hae={"return_value": [kelvoton, kelvollinen]},
+        )
+        self.assertEqual(koodi, 0)
+        self.assertEqual(err, "")
+        rivit = out.splitlines()
+        self.assertEqual(rivit[0], "2 vaihtoehtoa, halvin 61 USD")
+        self.assertIn("10 USD", rivit[2])
+        self.assertIn("vaihdot tuntematon", rivit[2])
+        self.assertIn("(julkaisukelvoton: osat, vaihdot)", rivit[2])
+        self.assertNotIn("julkaisukelvoton", rivit[3])
+        self.assertEqual(
+            rivit[-1],
+            "Varauslinkki (halvin): https://www.google.com/travel/flights/booking?tfs=x",
+        )
+
+    def test_kaikki_julkaisukelvottomat(self):
+        kelvoton = dict(
+            self.TULOS,
+            julkaisukelpoinen=False,
+            puutteet=["osat"],
+            varauslinkki="https://www.google.com/travel/flights/booking?tfs=x",
+        )
+        koodi, out, err = self._aja(
+            ["HEL", "BCN", "2027-03-05"],
+            hae={"return_value": [kelvoton]},
+        )
+        self.assertEqual(koodi, 0)
+        self.assertEqual(err, "")
+        self.assertIn("1 vaihtoehtoa, ei julkaisukelpoisia tuloksia", out)
+        self.assertIn("(julkaisukelvoton: osat)", out)
+        self.assertNotIn("Varauslinkki", out)
+
 
 if __name__ == "__main__":
     unittest.main()
