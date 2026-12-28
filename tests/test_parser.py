@@ -220,6 +220,7 @@ class GoogleParserTest(unittest.TestCase):
         self.assertIsNone(r["omatoimivaihto"])
         self.assertEqual(len(r["osat"]), 2)
         self.assertEqual(r["osat"][1]["lahto_koodi"], "STN")
+        self.assertEqual(r["kesto_min"], 775)
         self.assertTrue(r["julkaisukelpoinen"])
 
     def test_menopaluun_meno_ja_paluu_erikseen(self):
@@ -246,6 +247,7 @@ class GoogleParserTest(unittest.TestCase):
         self.assertEqual(r["vaihdot"], 0)
         self.assertEqual(r["saapuminen"], "2027-02-17 16:00")
         self.assertEqual(r["kohde_koodi"], "BCN")
+        self.assertEqual(r["kesto_min"], 835)
         self.assertEqual(len(r["osat"]), 2)
         self.assertEqual(len(r["menopaluu"]["meno"]), 1)
         self.assertEqual(len(r["menopaluu"]["paluu"]), 1)
@@ -289,6 +291,34 @@ class GoogleParserTest(unittest.TestCase):
         self.assertEqual(tulos[0]["haettu"], "2026-12-27T12:00:00Z")
         self.assertIsInstance(tulos[0]["hinnan_ika_min"], int)
         self.assertGreaterEqual(tulos[0]["hinnan_ika_min"], 0)
+        huono = h.parsii(google_html([google_rivi()]), haettu="2026-12-27")[0]
+        self.assertFalse(huono["julkaisukelpoinen"])
+        self.assertIn("haettu", huono["puutteet"])
+
+    def test_puuttuva_aika_merkitään_eikä_keksitä(self):
+        rivi = google_rivi()
+        rivi[0][2][0][8] = None
+        r = h.parsii(google_html([rivi]))[0]
+        self.assertEqual(r["lahto"], "")
+        self.assertFalse(r["julkaisukelpoinen"])
+        self.assertIn("lahto", r["puutteet"])
+        self.assertIn("osat.lahto", r["puutteet"])
+
+    def test_puuttuva_saapumispaiva_sailyttaa_tuloksen(self):
+        rivi = google_rivi()
+        rivi[0][2][0][21] = None
+        r = h.parsii(google_html([rivi]))[0]
+        self.assertEqual(r["saapuminen"], "")
+        self.assertFalse(r["julkaisukelpoinen"])
+        self.assertIn("saapuminen", r["puutteet"])
+        self.assertIn("osat.saapuminen", r["puutteet"])
+
+    def test_keskiyon_aika_ei_ole_puuttuva(self):
+        r = h.parsii(
+            google_html([google_rivi(lahto_t=(None, None), kesto=775)])
+        )[0]
+        self.assertEqual(r["lahto"], "2027-02-10 00:00")
+        self.assertTrue(r["julkaisukelpoinen"])
 
 
 class KiwiJaRyanairParserTest(unittest.TestCase):
@@ -381,6 +411,13 @@ class KiwiJaRyanairParserTest(unittest.TestCase):
         self.assertEqual(r["puutteet"], [])
         self.assertTrue(r["haettu"].endswith("Z"))
 
+    def test_kiwi_kesto_johdetaan_jaloista_jos_duration_puuttuu(self):
+        vastaus = self._kiwi_vastaus()
+        del vastaus["data"]["onewayItineraries"]["itineraries"][0]["duration"]
+        r = h.parsii_kiwi(json.dumps(vastaus), "EUR", "fi", True)[0]
+        self.assertEqual(r["kesto_min"], 680)
+        self.assertTrue(r["julkaisukelpoinen"])
+
     def test_kiwi_menopaluun_osat_erikseen(self):
         vastaus = self._kiwi_vastaus()
         ulos = vastaus["data"]["onewayItineraries"]["itineraries"][0]["sector"]
@@ -441,6 +478,10 @@ class KiwiJaRyanairParserTest(unittest.TestCase):
             h.parsii_kiwi(
                 {"data": {"onewayItineraries": {"__typename": "AppError", "error": "x"}}}
             )
+        with self.assertRaises(h.RakenneVirhe):
+            h.parsii_kiwi({"data": []})
+        with self.assertRaises(h.RakenneVirhe):
+            h.parsii_kiwi({"data": {"onewayItineraries": "rikki"}})
 
     def test_ryanair_parsinta(self):
         vastaus = {
@@ -502,6 +543,21 @@ class KiwiJaRyanairParserTest(unittest.TestCase):
         self.assertIn("osat.lahto_koodi", r["puutteet"])
         self.assertIn("osat.kohde_koodi", r["puutteet"])
 
+    def test_ryanair_virheellinen_hinta_ohitetaan(self):
+        vastaus = {
+            "fares": [
+                {
+                    "outbound": {
+                        "price": "rikki",
+                        "departureDate": "2027-02-10T21:45:00",
+                        "arrivalDate": "2027-02-10T22:55:00",
+                        "flightNumber": "FR9144",
+                    }
+                }
+            ]
+        }
+        self.assertEqual(h.parsii_ryanair(json.dumps(vastaus), "EUR"), [])
+
 
 class SelainParserTest(unittest.TestCase):
     def test_skyscanner_lyhyt_kesto(self):
@@ -547,6 +603,27 @@ class SelainParserTest(unittest.TestCase):
         )
         tulos = s.parsii_skyscanner([teksti], "2027-02-10")
         self.assertEqual(tulos[0]["lennot_yht"], "Ryanair")
+
+    def test_tuntematon_vaihtomaara_ei_ole_suora_lento(self):
+        skyscanner = (
+            "Ryanair\n"
+            "klo 10:00 - klo 11:30\n"
+            "kestää 1 tunti 30 minuuttia\n"
+            "85 €"
+        )
+        r = s.parsii_skyscanner(
+            [skyscanner], "2027-02-10", lahto="HEL", kohde="BCN"
+        )[0]
+        self.assertIsNone(r["vaihdot"])
+        self.assertFalse(r["julkaisukelpoinen"])
+        self.assertIn("vaihdot", r["puutteet"])
+        kayak = "Finnair\n07:00 – 12:55\n5h 55m\n148 €\nValitse"
+        r = s.parsii_kayak(
+            [kayak], "2027-02-10", lahto="HEL", kohde="BCN"
+        )[0]
+        self.assertIsNone(r["vaihdot"])
+        self.assertFalse(r["julkaisukelpoinen"])
+        self.assertIn("vaihdot", r["puutteet"])
 
     def test_skyscanner_tunnit_ja_minuutit(self):
         teksti = (
