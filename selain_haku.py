@@ -237,7 +237,7 @@ def parsii_skyscanner(
                 vaihdot = 1
             else:
                 osuma = re.search(r"(\d+)\s+pysähd", teksti)
-                vaihdot = int(osuma.group(1)) if osuma else 0
+                vaihdot = int(osuma.group(1)) if osuma else None
 
         rivit = [r.strip() for r in teksti.splitlines() if r.strip()]
         yhtiö = _skyscanner_yhtio(rivit)
@@ -411,7 +411,7 @@ def parsii_kayak_perhe(
             if osuma:
                 kesto_min = int(osuma.group(1)) * 60 + int(osuma.group(2) or 0)
 
-        vaihdot = 0
+        vaihdot = None
         loytyi_vaihdot = False
         for rivi in rivit:
             osuma = re.match(
@@ -606,7 +606,11 @@ def hae_selain(
         if tulos:
             if max_stops is not None:
                 tulos = [
-                    x for x in tulos if (x.get("vaihdot") or 0) <= max_stops
+                    x
+                    for x in tulos
+                    if isinstance(x.get("vaihdot"), int)
+                    and not isinstance(x.get("vaihdot"), bool)
+                    and x["vaihdot"] <= max_stops
                 ]
             if tulos:
                 return tulos
